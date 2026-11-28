@@ -4,7 +4,7 @@
 use crate::biomes::{Bedrock, Biome, Biomes};
 use crate::climate::Climate;
 use crate::erosion::ErosionResult;
-use crate::features::{AnomalyKind, CatastropheKind, FeatureKind, WorldFeature};
+use crate::features::{contains_point, AnomalyKind, CatastropheKind, FeatureKind, WorldFeature};
 use crate::grid::{slope_field, Grid};
 use crate::hydrology::Hydrology;
 use crate::resources::ResourceKind;
@@ -582,10 +582,11 @@ pub struct Inputs<'a> {
     pub hydrology: &'a Hydrology,
     pub biomes: &'a Biomes,
     pub features: &'a [WorldFeature],
+    pub seed: &'a str,
 }
 
 fn sites(inp: &Inputs) -> Vec<Site> {
-    let Inputs { grid, world, erosion, climate, hydrology, biomes, features } = *inp;
+    let Inputs { grid, world, erosion, climate, hydrology, biomes, features, seed } = *inp;
     let slope = slope_field(&erosion.elevation_km, grid);
     let now = world.stats.time;
     // Активная окраина в модели — узкая кромка коры; рудный пояс дуги шире и уходит вглубь суши.
@@ -676,7 +677,8 @@ fn sites(inp: &Inputs) -> Vec<Site> {
             if !zones.is_empty() {
                 let u = grid.unit_vec(x, y);
                 for (f, centre) in &zones {
-                    if grid.spherical_dist_km(u, *centre) > f.radius_km {
+                    // Край зоны неровный; сначала дешёвая отсечка по расстоянию.
+                    if grid.spherical_dist_km(u, *centre) > f.radius_km * 2.0 || !contains_point(grid, f, u, seed) {
                         continue;
                     }
                     match f.kind {
@@ -700,7 +702,7 @@ fn sites(inp: &Inputs) -> Vec<Site> {
 pub const MIN_SUITABILITY: f32 = 0.35;
 
 /// Расставляет залежи всех ресурсов с ненулевым обилием.
-pub fn place(inp: &Inputs, params: &ResourceParams, seed: &str) -> Vec<ItemDeposit> {
+pub fn place(inp: &Inputs, params: &ResourceParams) -> Vec<ItemDeposit> {
     let grid = inp.grid;
     let sites = sites(inp);
     let units: Vec<[f64; 3]> = (0..grid.len())
@@ -717,7 +719,7 @@ pub fn place(inp: &Inputs, params: &ResourceParams, seed: &str) -> Vec<ItemDepos
         }
         let wanted = ((u32::from(item.count) * u32::from(pct) + 50) / 100).max(1) as usize;
         // Свой шум на каждый ресурс: «провинции», где он встречается чаще.
-        let noise = Noise::new(&mut Rng::sub(seed, &format!("item-{}", item.slug)));
+        let noise = Noise::new(&mut Rng::sub(inp.seed, &format!("item-{}", item.slug)));
         cands.clear();
         for (cell, site) in sites.iter().enumerate() {
             let suit = (item.suit)(site);

@@ -121,6 +121,7 @@ pub fn find_optimal_seam_lon(planet: &Planet) -> f64 {
 }
 
 /// Проекция карты мира без искажений (вписывает все материки целиком при `scale_x == scale_y`).
+#[derive(Clone, Debug)]
 pub struct WorldProj {
     pub canvas_w: usize,
     pub canvas_h: usize,

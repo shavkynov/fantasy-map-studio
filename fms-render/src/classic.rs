@@ -3252,15 +3252,10 @@ fn wild_site_kind(kind: WildSiteKind) -> &'static str {
 
 /// Значки и контуры зон особенностей мира; `project` возвращает `None` вне листа.
 fn feature_pins(planet: &Planet, project: impl Fn(f64, f64) -> Option<[f64; 2]>, max_jump: f64) -> Vec<FeaturePin> {
-    let zone = |radius_km: f64, lat: f64, lon: f64| {
+    let zone = |f: &fms_core::features::WorldFeature| {
         let mut parts: Vec<Vec<[f64; 2]>> = vec![Vec::new()];
-        let d = radius_km / planet.grid.radius_km;
-        let (p1, l1) = (lat.to_radians(), lon.to_radians());
-        for step in 0..=72 {
-            let b = step as f64 / 72.0 * std::f64::consts::TAU;
-            let p2 = (p1.sin() * d.cos() + p1.cos() * d.sin() * b.cos()).asin();
-            let l2 = l1 + (b.sin() * d.sin() * p1.cos()).atan2(d.cos() - p1.sin() * p2.sin());
-            let q = project(p2.to_degrees(), (l2.to_degrees() + 540.0) % 360.0 - 180.0);
+        for (lat, lon) in fms_core::features::boundary_ring(&planet.grid, f, &planet.seed, 72) {
+            let q = project(lat, lon);
             let last = parts.last().and_then(|v| v.last()).copied();
             match q {
                 Some(q) if last.map_or(true, |l| (l[0] - q[0]).abs() < max_jump) => {
@@ -3292,7 +3287,7 @@ fn feature_pins(planet: &Planet, project: impl Fn(f64, f64) -> Option<[f64; 2]>,
                 y,
                 lat,
                 lon,
-                zone: if f.kind == FeatureKind::Ruins { Vec::new() } else { zone(f.radius_km, lat, lon) },
+                zone: if f.kind == FeatureKind::Ruins { Vec::new() } else { zone(f) },
             })
         })
         .collect()

@@ -163,20 +163,24 @@ pub struct WorldFeature {
     pub radius_km: f64,
 }
 
+fn edge_wobble(noise: &Noise, u: [f64; 3]) -> f64 {
+    (1.0 + 0.45 * noise.fbm(u[0] * 22.0, u[1] * 22.0, u[2] * 22.0, 3)).max(0.5)
+}
+
 /// Сила влияния особенности в клетке: `1` в центре, `0` за краем (край неровный).
 fn each_cell(grid: &Grid, f: &WorldFeature, noise: &Noise, mut apply: impl FnMut(usize, f64, f64)) {
     let (cx, cy) = grid.xy(f.cell);
     let centre = grid.unit_vec(cx, cy);
+    let km_per_deg = grid.radius_km * std::f64::consts::PI / 180.0;
     for y in 0..grid.h {
-        // Быстрое отсечение строк по широте.
-        if (grid.lat_deg(y) - grid.lat_deg(cy)).abs() * 111.0 > f.radius_km * 1.5 {
+        // Быстрое отсечение строк по широте (максимальный edge_wobble = 1.45, с запасом 1.65).
+        if (grid.lat_deg(y) - grid.lat_deg(cy)).abs() * km_per_deg > f.radius_km * 1.65 {
             continue;
         }
         for x in 0..grid.w {
             let u = grid.unit_vec(x, y);
             let d = grid.spherical_dist_km(centre, u);
-            let wobble = 1.0 + 0.45 * noise.fbm(u[0] * 22.0, u[1] * 22.0, u[2] * 22.0, 3);
-            let rel = d / (f.radius_km * wobble.max(0.5));
+            let rel = d / (f.radius_km * edge_wobble(noise, u));
             if rel < 1.0 {
                 let t = ((1.0 - rel) / 0.35).min(1.0);
                 apply(grid.idx(x, y), rel, t * t * (3.0 - 2.0 * t));
@@ -187,6 +191,62 @@ fn each_cell(grid: &Grid, f: &WorldFeature, noise: &Noise, mut apply: impl FnMut
 
 fn edge_noise(seed: &str) -> Noise {
     Noise::new(&mut Rng::sub(seed, "features-edge"))
+}
+
+fn contains_with_noise(grid: &Grid, f: &WorldFeature, u: [f64; 3], noise: &Noise) -> bool {
+    if f.radius_km <= 0.0 || f.kind == FeatureKind::Ruins {
+        return false;
+    }
+    let (cx, cy) = grid.xy(f.cell);
+    let centre = grid.unit_vec(cx, cy);
+    let d = grid.spherical_dist_km(centre, u);
+    d < f.radius_km * edge_wobble(noise, u)
+}
+
+/// Проверяет, попадает ли точка `u` (единичный вектор на сфере) в зону влияния особенности `f`.
+pub fn contains_point(grid: &Grid, f: &WorldFeature, u: [f64; 3], seed: &str) -> bool {
+    let noise = edge_noise(seed);
+    contains_with_noise(grid, f, u, &noise)
+}
+
+/// Возвращает все зоны (кроме руин), накрывающие точку `u` с учётом неровного края.
+pub fn features_at_point<'a>(grid: &Grid, features: &'a [WorldFeature], u: [f64; 3], seed: &str) -> Vec<&'a WorldFeature> {
+    let noise = edge_noise(seed);
+    features
+        .iter()
+        .filter(|f| contains_with_noise(grid, f, u, &noise))
+        .collect()
+}
+
+/// Замкнутый контур фактической границы зоны `f` (`steps + 1` точек `(lat_deg, lon_deg)`).
+pub fn boundary_ring(grid: &Grid, f: &WorldFeature, seed: &str, steps: usize) -> Vec<(f64, f64)> {
+    if steps == 0 || f.radius_km <= 0.0 {
+        return Vec::new();
+    }
+    let noise = edge_noise(seed);
+    let (cx, cy) = grid.xy(f.cell);
+    let p1 = grid.lat_deg(cy).to_radians();
+    let l1 = grid.lon_deg(cx).to_radians();
+    (0..=steps)
+        .map(|step| {
+            let b = (step % steps) as f64 / steps as f64 * std::f64::consts::TAU;
+            let mut r = f.radius_km;
+            let mut lat = grid.lat_deg(cy);
+            let mut lon = grid.lon_deg(cx);
+            for _ in 0..4 {
+                let d = r / grid.radius_km;
+                let p2 = (p1.sin() * d.cos() + p1.cos() * d.sin() * b.cos()).asin();
+                let l2 = l1 + (b.sin() * d.sin() * p1.cos()).atan2(d.cos() - p1.sin() * p2.sin());
+                let (cp, sp) = (p2.cos(), p2.sin());
+                let (cl, sl) = (l2.cos(), l2.sin());
+                let u = [cp * cl, cp * sl, sp];
+                r = f.radius_km * edge_wobble(&noise, u);
+                lat = p2.to_degrees();
+                lon = (l2.to_degrees() + 540.0) % 360.0 - 180.0;
+            }
+            (lat, lon)
+        })
+        .collect()
 }
 
 /// Выбирает центры аномалий и катастроф по исходному рельефу и сразу меняет рельеф

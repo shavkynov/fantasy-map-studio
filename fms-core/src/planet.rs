@@ -136,8 +136,9 @@ fn generate_physical_core(
         hydrology: &hydrology,
         biomes: &biomes,
         features: &features,
+        seed,
     };
-    resources.items = catalog::place(&inputs, &opt.resources, seed);
+    resources.items = catalog::place(&inputs, &opt.resources);
     Ok((grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources, features))
 }
 

@@ -5,7 +5,7 @@ use fms_core::civilization::{
     route_land_road, route_sea_lane, CivilizationOptions, SettlementRole, SettlementTier,
     WildSiteKind,
 };
-use fms_core::features::{FeatureKind, FeatureParams};
+use fms_core::features::FeatureParams;
 use fms_core::catalog::{Category, ResourceParams, CATALOG};
 use fms_core::resources::ResourceKind;
 use fms_core::geography::{LandmassKind, MarineZone};
@@ -33,6 +33,7 @@ pub struct StudioConfig {
 pub struct StudioResponse {
     pub status: u16,
     pub content_type: &'static str,
+    pub cache_control: &'static str,
     pub disposition: Option<String>,
     pub body: Vec<u8>,
 }
@@ -42,8 +43,19 @@ impl StudioResponse {
         Self {
             status: 200,
             content_type: "application/json; charset=utf-8",
+            cache_control: "no-store",
             disposition: None,
             body: body.into_bytes(),
+        }
+    }
+
+    fn ok(content_type: &'static str, body: Vec<u8>) -> Self {
+        Self {
+            status: 200,
+            content_type,
+            cache_control: "no-store",
+            disposition: None,
+            body,
         }
     }
 
@@ -54,6 +66,7 @@ impl StudioResponse {
         Self {
             status,
             content_type: "application/json; charset=utf-8",
+            cache_control: "no-store",
             disposition: None,
             body: s.into_bytes(),
         }
@@ -121,6 +134,15 @@ struct RegionKey {
     scale: usize,
     style: &'static str,
     target_w: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TileKey {
+    phys: PhysWorldKey,
+    style: &'static str,
+    level: u32,
+    x: u32,
+    y: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -255,6 +277,10 @@ struct StudioCache {
     world_lru: VecDeque<RenderKey>,
     region_renders: HashMap<RegionKey, Arc<CachedRender>>,
     region_lru: VecDeque<RegionKey>,
+    tile_preps: HashMap<PhysWorldKey, Arc<fms_render::tiles::TilePrep>>,
+    tile_prep_lru: VecDeque<PhysWorldKey>,
+    tiles: HashMap<TileKey, Arc<Vec<u8>>>,
+    tile_lru: VecDeque<TileKey>,
 }
 
 impl StudioCache {
@@ -268,6 +294,10 @@ impl StudioCache {
             world_lru: VecDeque::new(),
             region_renders: HashMap::new(),
             region_lru: VecDeque::new(),
+            tile_preps: HashMap::new(),
+            tile_prep_lru: VecDeque::new(),
+            tiles: HashMap::new(),
+            tile_lru: VecDeque::new(),
         }
     }
 
@@ -655,15 +685,11 @@ impl StudioApp {
 
     pub fn handle_get(&self, path: &str, q: &HashMap<String, String>) -> StudioResponse {
         match path {
-            "/" | "/index.html" => StudioResponse {
-                status: 200,
-                content_type: "text/html; charset=utf-8",
-                disposition: None,
-                body: INDEX_HTML.as_bytes().to_vec(),
-            },
+            "/" | "/index.html" => StudioResponse::ok("text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec()),
             "/favicon.ico" => StudioResponse {
                 status: 204,
                 content_type: "text/plain",
+                cache_control: "no-store",
                 disposition: None,
                 body: Vec::new(),
             },
@@ -673,21 +699,11 @@ impl StudioApp {
                 Err(e) => StudioResponse::err(400, &e),
             },
             "/api/world/map.png" => match self.get_or_render_world(q) {
-                Ok((_, _, cached, _)) => StudioResponse {
-                    status: 200,
-                    content_type: "image/png",
-                    disposition: None,
-                    body: cached.base_png.clone(),
-                },
+                Ok((_, _, cached, _)) => StudioResponse::ok("image/png", cached.base_png.clone()),
                 Err(e) => StudioResponse::err(400, &e),
             },
             "/api/world/overlay.svg" => match self.get_or_render_world(q) {
-                Ok((_, _, cached, _)) => StudioResponse {
-                    status: 200,
-                    content_type: "image/svg+xml; charset=utf-8",
-                    disposition: None,
-                    body: cached.overlay_svg.as_bytes().to_vec(),
-                },
+                Ok((_, _, cached, _)) => StudioResponse::ok("image/svg+xml; charset=utf-8", cached.overlay_svg.as_bytes().to_vec()),
                 Err(e) => StudioResponse::err(400, &e),
             },
             "/api/world/download.png" => match self.get_or_render_world(q) {
@@ -702,6 +718,7 @@ impl StudioApp {
                     StudioResponse {
                         status: 200,
                         content_type: "image/png",
+                        cache_control: "no-store",
                         disposition: Some(format!("attachment; filename=\"atlas_{}_{}.png\"", sanitize_filename(&wkey.phys.seed), style.slug())),
                         body: out.to_png_bytes(),
                     }
@@ -714,6 +731,7 @@ impl StudioApp {
                     StudioResponse {
                         status: 200,
                         content_type: "image/svg+xml; charset=utf-8",
+                        cache_control: "no-store",
                         disposition: Some(format!("attachment; filename=\"atlas_{}_{}.svg\"", sanitize_filename(&wkey.phys.seed), st)),
                         body: cached.build_standalone_svg().into_bytes(),
                     }
@@ -726,21 +744,11 @@ impl StudioApp {
                 Err(e) => StudioResponse::err(400, &e),
             },
             "/api/region/map.png" => match self.get_or_render_region(q) {
-                Ok((_, _, cached, _)) => StudioResponse {
-                    status: 200,
-                    content_type: "image/png",
-                    disposition: None,
-                    body: cached.base_png.clone(),
-                },
+                Ok((_, _, cached, _)) => StudioResponse::ok("image/png", cached.base_png.clone()),
                 Err(e) => StudioResponse::err(400, &e),
             },
             "/api/region/overlay.svg" => match self.get_or_render_region(q) {
-                Ok((_, _, cached, _)) => StudioResponse {
-                    status: 200,
-                    content_type: "image/svg+xml; charset=utf-8",
-                    disposition: None,
-                    body: cached.overlay_svg.as_bytes().to_vec(),
-                },
+                Ok((_, _, cached, _)) => StudioResponse::ok("image/svg+xml; charset=utf-8", cached.overlay_svg.as_bytes().to_vec()),
                 Err(e) => StudioResponse::err(400, &e),
             },
             "/api/region/download.png" => match self.get_or_render_region(q) {
@@ -758,6 +766,7 @@ impl StudioApp {
                     StudioResponse {
                         status: 200,
                         content_type: "image/png",
+                        cache_control: "no-store",
                         disposition: Some(format!("attachment; filename=\"region_{}_{}.png\"", sanitize_filename(&wkey.phys.seed), style.slug())),
                         body: out.to_png_bytes(),
                     }
@@ -770,6 +779,7 @@ impl StudioApp {
                     StudioResponse {
                         status: 200,
                         content_type: "image/svg+xml; charset=utf-8",
+                        cache_control: "no-store",
                         disposition: Some(format!("attachment; filename=\"region_{}_{}.svg\"", sanitize_filename(&wkey.phys.seed), st)),
                         body: cached.build_standalone_svg().into_bytes(),
                     }
@@ -804,18 +814,68 @@ impl StudioApp {
         }
     }
 
+    fn get_or_build_tile_prep(&self, pkey: &PhysWorldKey, planet: &Planet) -> Result<Arc<fms_render::tiles::TilePrep>, String> {
+        {
+            let mut guard = self.cache.lock().map_err(|_| "cache poisoned".to_string())?;
+            if let Some(tp) = guard.tile_preps.get(pkey).cloned() {
+                StudioCache::touch_lru(&mut guard.tile_prep_lru, pkey);
+                return Ok(tp);
+            }
+        }
+        let prep = Arc::new(fms_render::tiles::TilePrep::new(planet));
+        let mut guard = self.cache.lock().map_err(|_| "cache poisoned".to_string())?;
+        let cache = &mut *guard;
+        StudioCache::insert_bounded(&mut cache.tile_preps, &mut cache.tile_prep_lru, pkey.clone(), Arc::clone(&prep), 6);
+        Ok(prep)
+    }
+
     /// Тайл крупного плана: `level`, `x`, `y` плюс обычные параметры мира и стиль.
     fn handle_tile(&self, q: &HashMap<String, String>) -> StudioResponse {
         let num = |k: &str| q.get(k).and_then(|s| s.parse::<u32>().ok());
         let (Some(level), Some(x), Some(y)) = (num("level"), num("x"), num("y")) else {
             return StudioResponse::err(400, "Specify level/x/y");
         };
+        if level == 0 || level > fms_render::tiles::MAX_TILE_LEVEL {
+            return StudioResponse::err(400, &format!("level: 1..={}", fms_render::tiles::MAX_TILE_LEVEL));
+        }
         let (wkey, popt) = Self::parse_world_opts(q);
-        let tile = self
-            .get_or_build_planet(&wkey, &popt)
-            .and_then(|p| fms_render::tiles::render_tile_png(&p, Self::parse_style(q), level, x, y));
-        match tile {
-            Ok(body) => StudioResponse { status: 200, content_type: "image/png", disposition: None, body },
+        let style = Self::parse_style(q);
+        let tkey = TileKey { phys: wkey.phys.clone(), style: style.slug(), level, x, y };
+
+        if let Ok(mut guard) = self.cache.lock() {
+            if let Some(cached) = guard.tiles.get(&tkey).cloned() {
+                StudioCache::touch_lru(&mut guard.tile_lru, &tkey);
+                return StudioResponse {
+                    status: 200,
+                    content_type: "image/png",
+                    cache_control: "public, max-age=3600",
+                    disposition: None,
+                    body: (*cached).clone(),
+                };
+            }
+        }
+
+        let rendered = self
+            .get_or_build_physical(&wkey.phys, &popt)
+            .and_then(|planet| {
+                let prep = self.get_or_build_tile_prep(&wkey.phys, &planet)?;
+                fms_render::tiles::render_tile_png_with_prep(&planet, &prep, style, level, x, y)
+            });
+
+        match rendered {
+            Ok(body) => {
+                if let Ok(mut guard) = self.cache.lock() {
+                    let cache = &mut *guard;
+                    StudioCache::insert_bounded(&mut cache.tiles, &mut cache.tile_lru, tkey, Arc::new(body.clone()), 512);
+                }
+                StudioResponse {
+                    status: 200,
+                    content_type: "image/png",
+                    cache_control: "public, max-age=3600",
+                    disposition: None,
+                    body,
+                }
+            }
             Err(e) => StudioResponse::err(400, &e),
         }
     }
@@ -1259,11 +1319,12 @@ fn handle_connection(mut stream: TcpStream, app: &StudioApp) -> std::io::Result<
         _ => "Internal Server Error",
     };
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nConnection: close\r\n",
         resp.status,
         reason,
         resp.content_type,
-        resp.body.len()
+        resp.body.len(),
+        resp.cache_control
     );
     if let Some(disp) = &resp.disposition {
         let _ = write!(head, "Content-Disposition: {disp}\r\n");
@@ -2129,14 +2190,8 @@ fn build_inspect_json(
     out.push_str(",\"wild_reason\":");
     push_json_str(&mut out, wild_reason);
     // Аномалии и следы катастроф, в зоне которых лежит точка.
-    let zones: Vec<&str> = planet
-        .features
-        .iter()
-        .filter(|f| f.kind != FeatureKind::Ruins)
-        .filter(|f| {
-            let (fx, fy) = planet.grid.xy(f.cell);
-            planet.grid.spherical_dist_km(u_pt, planet.grid.unit_vec(fx, fy)) <= f.radius_km
-        })
+    let zones: Vec<&str> = fms_core::features::features_at_point(&planet.grid, &planet.features, u_pt, &planet.seed)
+        .into_iter()
         .map(|f| f.name.as_str())
         .collect();
     out.push_str(",\"zones\":");

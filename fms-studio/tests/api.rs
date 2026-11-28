@@ -326,3 +326,75 @@ fn resource_catalog_and_selection() {
     assert!(legacy.contains("data-item=\"copper\""));
     assert!(body("/api/world?seed=res&w=120&res=iron:0,mana:200").contains("res=iron:0,mana:200"));
 }
+
+#[test]
+fn api_tile_caching_and_validation() {
+    let app = StudioApp::new().expect("init studio app");
+    let mut q = HashMap::new();
+    q.insert("seed".into(), "e".into());
+    q.insert("w".into(), "180".into());
+    q.insert("style".into(), "ink".into());
+    q.insert("level".into(), "1".into());
+    q.insert("x".into(), "0".into());
+    q.insert("y".into(), "0".into());
+
+    let res1 = app.handle_get("/api/tile.png", &q);
+    assert_eq!(res1.status, 200);
+    assert_eq!(res1.content_type, "image/png");
+    assert_eq!(res1.cache_control, "public, max-age=3600");
+    assert_eq!(&res1.body[..8], b"\x89PNG\r\n\x1a\n");
+
+    // Второй запрос (в том числе с другими параметрами цивилизации) должен попадать в физический кэш тайла.
+    let mut q2 = q.clone();
+    q2.insert("civ_cities".into(), "1".into());
+    let res2 = app.handle_get("/api/tile.png", &q2);
+    assert_eq!(res2.status, 200);
+    assert_eq!(res2.cache_control, "public, max-age=3600");
+    assert_eq!(res1.body, res2.body);
+
+    for (k, v) in [("level", "0"), ("level", "99"), ("x", "99999")] {
+        let mut bad = q.clone();
+        bad.insert(k.into(), v.into());
+        assert_eq!(app.handle_get("/api/tile.png", &bad).status, 400, "expected 400 for {k}={v}");
+    }
+}
+
+#[test]
+fn api_world_features_and_resources_params() {
+    let app = StudioApp::new().expect("init studio app");
+    let mut q = HashMap::new();
+    q.insert("seed".into(), "feat-api".into());
+    q.insert("w".into(), "180".into());
+    q.insert("style".into(), "sepia".into());
+    q.insert("res".into(), "250,50,200,100,100,100,100,100".into());
+    q.insert("ruins".into(), "6".into());
+    q.insert("anom".into(), "1,1,0,0,0,0".into());
+    q.insert("cata".into(), "1,0,0,0,0,1".into());
+
+    let w_res = app.handle_get("/api/world", &q);
+    assert_eq!(w_res.status, 200);
+    let w_json = String::from_utf8(w_res.body).expect("utf8 world");
+    // Восемь чисел по группам разворачиваются в отдельные ресурсы.
+    for part in ["res=iron:250", "copper:50", "diamond:200"] {
+        assert!(w_json.contains(part), "{part}: world={w_json}");
+    }
+    assert!(w_json.contains("ruins=6"), "world={w_json}");
+    assert!(w_json.contains("anom=1,1,0,0,0,0"), "world={w_json}");
+    assert!(w_json.contains("cata=1,0,0,0,0,1"), "world={w_json}");
+    assert!(w_json.contains("\"kind\":\"feature\""), "expected feature waypoints: {w_json}");
+
+    // Находим координаты первой аномалии/катастрофы (с непустым subkind и kind="feature", но не "ruins")
+    let search_tag = "\"kind\":\"feature\",\"subkind\":\"crystal\"";
+    let off = w_json.find(search_tag).expect("expected crystal feature in waypoints");
+    let slice = &w_json[off..];
+    let (flat, _) = extract_pair(slice, "lat").unwrap();
+    let (flon, _) = extract_pair(slice, "lon").unwrap();
+
+    let mut ins_q = q.clone();
+    ins_q.insert("lat".into(), format!("{flat:.4}"));
+    ins_q.insert("lon".into(), format!("{flon:.4}"));
+    let ins_res = app.handle_get("/api/inspect", &ins_q);
+    assert_eq!(ins_res.status, 200);
+    let ins_json = String::from_utf8(ins_res.body).expect("utf8 inspect");
+    assert!(!ins_json.contains("\"zones\":\"\""), "expected non-empty zone at feature center: {ins_json}");
+}

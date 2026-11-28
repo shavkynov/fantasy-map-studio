@@ -88,10 +88,13 @@ static void fms_run_on_large_stack(void (^block)(void)) {
             if (!alive) {
                 return;
             }
+            NSString *cacheControl = (status == 200 && [path isEqualToString:@"/api/tile.png"])
+                ? @"public, max-age=3600"
+                : @"no-store";
             NSDictionary *headers = @{
                 @"Content-Type": ctype,
                 @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)body.length],
-                @"Cache-Control": @"no-store",
+                @"Cache-Control": cacheControl,
             };
             NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
                                                                   statusCode:status
@@ -140,6 +143,27 @@ static void fms_run_on_large_stack(void (^block)(void)) {
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
         completionHandler(result == NSModalResponseOK ? panel.URLs : nil);
     }];
+}
+
+- (void)webView:(WKWebView *)webView
+    runJavaScriptAlertPanelWithMessage:(NSString *)message
+                      initiatedByFrame:(WKFrameInfo *)frame
+                     completionHandler:(void (^)(void))completionHandler {
+    (void)webView;
+    (void)frame;
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = self.appTitle ?: @"Fantasy Map Studio";
+    alert.informativeText = message ?: @"";
+    [alert addButtonWithTitle:@"OK"];
+    if (self.window) {
+        [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+            (void)returnCode;
+            completionHandler();
+        }];
+    } else {
+        [alert runModal];
+        completionHandler();
+    }
 }
 
 - (void)setupMenus {
