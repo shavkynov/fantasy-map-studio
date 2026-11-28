@@ -116,7 +116,7 @@ static void fms_run_on_large_stack(void (^block)(void)) {
 
 @end
 
-@interface FmsAppDelegate : NSObject <NSApplicationDelegate, WKScriptMessageHandler>
+@interface FmsAppDelegate : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate>
 @property(nonatomic, assign) const void *ctx;
 @property(nonatomic, copy) NSString *appTitle;
 @property(nonatomic, strong) NSWindow *window;
@@ -125,6 +125,22 @@ static void fms_run_on_large_stack(void (^block)(void)) {
 @end
 
 @implementation FmsAppDelegate
+
+// Без этого метода WKWebView не открывает выбор файла (<input type="file">).
+- (void)webView:(WKWebView *)webView
+    runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+              initiatedByFrame:(WKFrameInfo *)frame
+             completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler {
+    (void)webView;
+    (void)frame;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        completionHandler(result == NSModalResponseOK ? panel.URLs : nil);
+    }];
+}
 
 - (void)setupMenus {
     NSMenu *menubar = [[NSMenu alloc] init];
@@ -189,6 +205,7 @@ static void fms_run_on_large_stack(void (^block)(void)) {
 
     self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:cfg];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.webView.UIDelegate = self;
     [self.webView setValue:@NO forKey:@"drawsBackground"];
     self.window.contentView = self.webView;
 

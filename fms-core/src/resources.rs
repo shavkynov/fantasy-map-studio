@@ -45,6 +45,18 @@ pub struct Deposit {
     pub richness: f32,
 }
 
+/// Обилие ресурсов, множители в процентах по `ResourceKind` (`100` — как в природе).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResourceParams {
+    pub abundance_pct: [u16; 8],
+}
+
+impl Default for ResourceParams {
+    fn default() -> Self {
+        Self { abundance_pct: [100; 8] }
+    }
+}
+
 /// Поля природных ресурсов планеты (`0..1`) и выделенные месторождения.
 #[derive(Clone, Debug)]
 pub struct Resources {
@@ -68,6 +80,22 @@ pub fn compute(
     hydrology: &Hydrology,
     biomes: &Biomes,
     seed: &str,
+) -> Resources {
+    compute_with_adjust(grid, world, erosion, climate, hydrology, biomes, seed, &ResourceParams::default(), |_| {})
+}
+
+/// То же с обилием ресурсов и правкой полей (порядок `ResourceKind`) до поиска месторождений.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_with_adjust(
+    grid: &Grid,
+    world: &World,
+    erosion: &ErosionResult,
+    climate: &Climate,
+    hydrology: &Hydrology,
+    biomes: &Biomes,
+    seed: &str,
+    params: &ResourceParams,
+    adjust: impl FnOnce(&mut [&mut [f32]; 8]),
 ) -> Resources {
     let w = grid.w;
     let h = grid.h;
@@ -269,6 +297,26 @@ pub fn compute(
             let access = (1.0 - 0.45 * (slope[i] as f64 / 0.08).clamp(0.0, 1.0)).max(0.35);
             timber[i] = (base_timber * access).clamp(0.0, 1.0) as f32;
         }
+    }
+
+    {
+        let mut fields: [&mut [f32]; 8] = [
+            &mut iron,
+            &mut copper_gold,
+            &mut gems_rare,
+            &mut coal,
+            &mut hydrocarbons,
+            &mut salt,
+            &mut timber,
+            &mut fishery,
+        ];
+        for (field, &pct) in fields.iter_mut().zip(&params.abundance_pct) {
+            if pct != 100 {
+                let k = pct as f32 / 100.0;
+                field.iter_mut().for_each(|v| *v = (*v * k).clamp(0.0, 1.0));
+            }
+        }
+        adjust(&mut fields);
     }
 
     // Выделяем крупнейшие дискретные месторождения ископаемых (только на суше, без широтного перекоса при равенстве)

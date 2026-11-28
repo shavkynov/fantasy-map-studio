@@ -100,6 +100,22 @@ pub struct WildSitePin {
     pub lon: f64,
 }
 
+/// Руины, аномалия или след катастрофы.
+#[derive(Clone, Debug)]
+pub struct FeaturePin {
+    pub id: String,
+    pub name: String,
+    pub kind: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub x: f64,
+    pub y: f64,
+    pub lat: f64,
+    pub lon: f64,
+    /// Контур зоны влияния на холсте (куски, разорванные по шву проекции).
+    pub zone: Vec<Vec<[f64; 2]>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct DepositPin {
     pub x: f64,
@@ -148,6 +164,7 @@ pub struct OverlayModel {
     pub routes: Vec<OverlayRoute>,
     pub settlements: Vec<SettlementPin>,
     pub wild_sites: Vec<WildSitePin>,
+    pub features: Vec<FeaturePin>,
     pub deposits: Vec<DepositPin>,
     pub waterfalls: Vec<WaterfallPin>,
     pub pois: Vec<PoiPin>,

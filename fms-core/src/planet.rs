@@ -7,10 +7,11 @@ use crate::civilization::{self, Civilization, CivilizationOptions};
 use crate::climate::{self, Climate, ClimateParams};
 use crate::currents::{self, Currents};
 use crate::erosion::{self, ErosionParams, ErosionResult};
+use crate::features::{self, FeatureParams, WorldFeature};
 use crate::geography::{self, Geography};
 use crate::grid::Grid;
 use crate::hydrology::{self, Hydrology};
-use crate::resources::{self, Resources};
+use crate::resources::{self, ResourceParams, Resources};
 use crate::tectonic::{self, Options, World};
 use crate::toponymy::{self, WorldNames};
 
@@ -22,6 +23,10 @@ pub struct PlanetOptions {
     pub erosion: ErosionParams,
     /// Целевое число государств (`0` — автоматически из пригодной площади суши).
     pub target_realms: usize,
+    /// Руины, аномалии и катастрофы.
+    pub features: FeatureParams,
+    /// Обилие природных ресурсов.
+    pub resources: ResourceParams,
 }
 
 impl PlanetOptions {
@@ -31,6 +36,8 @@ impl PlanetOptions {
             climate: ClimateParams::default(),
             erosion: ErosionParams::default(),
             target_realms: 0,
+            features: FeatureParams::default(),
+            resources: ResourceParams::default(),
         }
     }
 
@@ -40,6 +47,8 @@ impl PlanetOptions {
             climate: ClimateParams::default(),
             erosion: ErosionParams::default(),
             target_realms: 0,
+            features: FeatureParams::default(),
+            resources: ResourceParams::default(),
         }
     }
 }
@@ -59,6 +68,8 @@ pub struct Planet {
     pub resources: Resources,
     pub civilization: Civilization,
     pub names: WorldNames,
+    /// Руины, аномалии и катастрофы мира.
+    pub features: Vec<WorldFeature>,
 }
 
 #[allow(clippy::type_complexity)]
@@ -75,6 +86,7 @@ fn generate_physical_core(
         Biomes,
         Geography,
         Resources,
+        Vec<WorldFeature>,
     ),
     String,
 > {
@@ -84,10 +96,12 @@ fn generate_physical_core(
 
     let cur0 = currents::solve_with_rotation(&grid, &tectonic.elevation_km, opt.climate.rotation_rate);
     let clim0 = climate::compute_with_params(&grid, &tectonic.elevation_km, &cur0, seed, &opt.climate);
-    let erosion = erosion::erode_with_params(&grid, &tectonic, &clim0, seed, &opt.erosion);
+    let mut erosion = erosion::erode_with_params(&grid, &tectonic, &clim0, seed, &opt.erosion);
+    let mut features = features::place_and_shape(&grid, &mut erosion.elevation_km, &opt.features, seed);
 
     let currents = currents::solve_with_rotation(&grid, &erosion.elevation_km, opt.climate.rotation_rate);
-    let climate = climate::compute_with_params(&grid, &erosion.elevation_km, &currents, seed, &opt.climate);
+    let mut climate = climate::compute_with_params(&grid, &erosion.elevation_km, &currents, seed, &opt.climate);
+    features::apply_climate(&grid, &mut climate, &features, seed);
 
     let force_lake = vec![0u8; grid.len()];
     let hydrology = hydrology::compute(
@@ -98,9 +112,10 @@ fn generate_physical_core(
         &climate,
         seed,
     );
-    let biomes = biomes::classify(&grid, &tectonic, &erosion, &climate, &hydrology);
+    let mut biomes = biomes::classify(&grid, &tectonic, &erosion, &climate, &hydrology);
+    features::apply_biomes(&grid, &mut biomes, &hydrology, &climate, &features, seed);
     let geography = geography::analyze(&grid, &tectonic, &erosion, &climate, &hydrology, &biomes);
-    let resources = resources::compute(
+    let resources = resources::compute_with_adjust(
         &grid,
         &tectonic,
         &erosion,
@@ -108,13 +123,16 @@ fn generate_physical_core(
         &hydrology,
         &biomes,
         seed,
+        &opt.resources,
+        |fields| features::apply_resources(&grid, fields, &hydrology, &features, seed),
     );
-    Ok((grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources))
+    features::place_ruins(&grid, &hydrology, &climate, &opt.features, &mut features, seed);
+    Ok((grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources, features))
 }
 
 /// Генерирует физическую планету с природными названиями без стран, городов и дорог.
 pub fn generate_physical_with_options(opt: &PlanetOptions) -> Result<Planet, String> {
-    let (grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources) =
+    let (grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources, features) =
         generate_physical_core(opt)?;
     let seed = opt.tectonic.seed.clone();
     let civilization = Civilization::physical_only(
@@ -134,6 +152,7 @@ pub fn generate_physical_with_options(opt: &PlanetOptions) -> Result<Planet, Str
         resources,
         civilization,
         names,
+        features,
     })
 }
 
@@ -163,7 +182,7 @@ pub fn generate(opt: &Options) -> Result<Planet, String> {
 
 /// Генерирует планету с полным набором параметров климата, эрозии и цивилизаций.
 pub fn generate_with_options(opt: &PlanetOptions) -> Result<Planet, String> {
-    let (grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources) =
+    let (grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources, features) =
         generate_physical_core(opt)?;
     let seed = &opt.tectonic.seed;
     let civilization = civilization::simulate(
@@ -200,5 +219,6 @@ pub fn generate_with_options(opt: &PlanetOptions) -> Result<Planet, String> {
         resources,
         civilization,
         names,
+        features,
     })
 }

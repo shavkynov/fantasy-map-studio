@@ -103,6 +103,8 @@ pub struct Biomes {
     pub bedrock: Vec<Bedrock>,
     /// Потенциальное плодородие почв на суше (`0..1`, в воде `0`).
     pub soil_fertility: Vec<f32>,
+    /// Опасность местности (`0..1`) от аномалий и катастроф, см. `features`.
+    pub hazard: Vec<f32>,
 }
 
 /// Классифицирует наземный биом по физическим параметрам среды.
@@ -327,5 +329,6 @@ pub fn classify(
         biome,
         bedrock,
         soil_fertility,
+        hazard: vec![0.0; n],
     }
 }

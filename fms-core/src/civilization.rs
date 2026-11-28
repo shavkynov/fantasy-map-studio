@@ -9,7 +9,7 @@ use crate::geography::{Geography, MarineZone};
 use crate::grid::{blur_xwrap, slope_field, Grid};
 use crate::hydrology::{Hydrology, MouthKind};
 use crate::planet::Planet;
-use crate::resources::Resources;
+use crate::resources::{ResourceKind, Resources};
 use crate::rng::{Noise, Rng};
 use crate::toponymy;
 use std::cmp::Ordering;
@@ -115,18 +115,27 @@ impl SettlementTier {
 #[repr(u8)]
 pub enum WildSiteKind {
     HunterCamp = 0,
-    Ruins = 1,
+    Mine = 1,
+    Shaft = 2,
+    LoggingCamp = 3,
+    FishingCamp = 4,
+    Saltworks = 5,
 }
 
 impl WildSiteKind {
     pub fn name(self) -> &'static str {
         match self {
             WildSiteKind::HunterCamp => "Стоянка охотников",
-            WildSiteKind::Ruins => "Древние руины",
+            WildSiteKind::Mine => "Рудник",
+            WildSiteKind::Shaft => "Шахта",
+            WildSiteKind::LoggingCamp => "Лесозаготовка",
+            WildSiteKind::FishingCamp => "Рыбацкий стан",
+            WildSiteKind::Saltworks => "Соляной промысел",
         }
     }
 }
 
+/// Временное поселение (промысел или добыча).
 #[derive(Clone, Debug)]
 pub struct WildSite {
     pub id: u32,
@@ -399,7 +408,7 @@ fn land_step_cost(
         _ => 1.0,
     };
     dist_km
-        * (1.0 + slope_pen + alt_pen + biome_pen + perma_pen + river_cross_pen)
+        * (1.0 + slope_pen + alt_pen + biome_pen + perma_pen + river_cross_pen + 9.0 * biomes.hazard[v] as f64)
         * valley_mult
         * reuse_mult
 }
@@ -648,7 +657,8 @@ pub fn route_sea_lane(planet: &Planet, from_cell: usize, to_cell: usize) -> Opti
                 }
             };
             let ice_pen = if planet.climate.temp_c[nb] < -9.0 { 6.0 } else { 1.0 };
-            let nc = cost + dist_km * sail_mult * shelf_f * coast_clearance * ice_pen;
+            let storm_pen = 1.0 + 12.0 * planet.biomes.hazard[nb] as f64;
+            let nc = cost + dist_km * sail_mult * shelf_f * coast_clearance * ice_pen * storm_pen;
             if nc + 1e-6 < dist[nb] {
                 dist[nb] = nc;
                 prev[nb] = cell;
@@ -944,7 +954,7 @@ fn resource_and_wild_fields(
                 continue;
             }
 
-            habitability[i] = best as f32;
+            habitability[i] = best as f32 * (1.0 - biomes.hazard[i]);
             hab_area_km2 += area_row[y] * best;
 
             livelihood[i] = if (ai < 0.25 && river_irrig > 0.35 && irrig_agr >= 0.20)
@@ -1507,7 +1517,7 @@ pub fn simulate(
                     _ => 0.86,
                 }
             };
-            dist_km * (zone_f * sail_mult * coast_clearance + sea_ice_pen)
+            dist_km * (zone_f * sail_mult * coast_clearance + sea_ice_pen + 9.0 * biomes.hazard[v] as f64)
         }
     };
 
@@ -2319,13 +2329,14 @@ pub fn simulate(
         }
     }
 
-    // 6. Стоянки охотников, древние руины и особые тропы в диких/опасных землях
+    // 6. Временные поселения: стоянки охотников в диких землях, добыча и промыслы у городов
     let mut wild_cands: Vec<(usize, WildSiteKind, f32)> = Vec::new();
     for i in 0..n {
         if is_wild[i] == 0
             || hydrology.is_ocean[i] != 0
             || hydrology.is_lake[i] != 0
             || climate.glacier[i] > 0.72
+            || biomes.hazard[i] > 0.5
         {
             continue;
         }
@@ -2354,21 +2365,12 @@ pub fn simulate(
                 + 0.25 * (1.0 - slope[i] * 8.0).clamp(0.0, 1.0)
                 + w_jitter;
             wild_cands.push((i, WildSiteKind::HunterCamp, sc));
-        } else if matches!(
-            b,
-            Biome::HotDesert | Biome::ColdDesert | Biome::SaltFlat | Biome::TropicalRainforest | Biome::Alpine
-        ) {
-            let sc = 0.35 * if hydrology.is_wadi[i] != 0 { 1.0 } else { 0.3 }
-                + 0.30 * (world_elev_or_incision_score(erosion.incised_km[i], erosion.alluvium_km[i]))
-                + 0.25 * mineral_score[i]
-                + w_jitter;
-            wild_cands.push((i, WildSiteKind::Ruins, sc));
         }
     }
     wild_cands.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut wild_sites: Vec<WildSite> = Vec::new();
-    let max_wild = 14usize;
+    let max_wild = 10usize;
     for (cell, kind, _) in wild_cands {
         if wild_sites.len() >= max_wild {
             break;
@@ -2396,10 +2398,81 @@ pub fn simulate(
         });
     }
 
+    // Добыча и промыслы: в досягаемости поселений, но не вплотную к ним.
+    {
+        let unit = |c: usize| {
+            let (x, y) = grid.xy(c);
+            grid.unit_vec(x, y)
+        };
+        let town_units: Vec<[f64; 3]> = settlements.iter().map(|s| unit(s.cell)).collect();
+        let mut taken: Vec<[f64; 3]> = wild_sites.iter().map(|ws| unit(ws.cell)).collect();
+        let mut cands: Vec<(WildSiteKind, usize, f32)> = Vec::new();
+        for d in &resources.deposits {
+            let kind = match d.kind {
+                ResourceKind::Iron | ResourceKind::CopperGold => WildSiteKind::Mine,
+                ResourceKind::Coal | ResourceKind::GemsRare => WildSiteKind::Shaft,
+                ResourceKind::Salt => WildSiteKind::Saltworks,
+                _ => continue,
+            };
+            cands.push((kind, d.cell, d.richness));
+        }
+        for i in 0..n {
+            if hydrology.is_ocean[i] != 0 || hydrology.is_lake[i] != 0 {
+                continue;
+            }
+            // Разные участки равной ценности выбираются по шуму, а не по порядку клеток.
+            let (cx, cy) = grid.xy(i);
+            let u = grid.unit_vec(cx, cy);
+            let jitter = 0.2 * layout_noise.fbm(u[0] * 9.3 + 5.1, u[1] * 9.3 - 1.7, u[2] * 9.3 + 0.4, 2) as f32;
+            if resources.timber[i] > 0.6 {
+                cands.push((WildSiteKind::LoggingCamp, i, resources.timber[i] + jitter));
+            }
+            let (nbs, cnt) = grid.neighbors4(i);
+            let fish = nbs[..cnt]
+                .iter()
+                .filter(|&&nb| hydrology.is_ocean[nb] != 0)
+                .map(|&nb| resources.fishery[nb])
+                .fold(0.0f32, f32::max);
+            if fish > 0.55 && climate.temp_c[i] > -6.0 {
+                cands.push((WildSiteKind::FishingCamp, i, fish + jitter));
+            }
+        }
+        cands.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+
+        let mut per_kind = [0usize; 6];
+        for (kind, cell, _) in cands {
+            if per_kind[kind as usize] >= 9 || biomes.hazard[cell] > 0.5 || climate.glacier[cell] > 0.5 {
+                continue;
+            }
+            let u = unit(cell);
+            let town = town_units.iter().map(|&t| grid.spherical_dist_km(u, t)).fold(f64::INFINITY, f64::min);
+            let reach = if matches!(kind, WildSiteKind::Mine | WildSiteKind::Shaft) { 900.0 } else { 550.0 };
+            if town < 90.0 || town > reach {
+                continue;
+            }
+            let same_gap = 480.0;
+            if taken.iter().any(|&t| grid.spherical_dist_km(u, t) < 170.0)
+                || wild_sites
+                    .iter()
+                    .any(|ws| ws.kind == kind && grid.spherical_dist_km(u, unit(ws.cell)) < same_gap)
+            {
+                continue;
+            }
+            let prof = cultures
+                .get(nearest_culture(cell) as usize)
+                .map(|c| c.phonology_profile)
+                .unwrap_or(5);
+            let name = toponymy::wild_site_name(prof, kind, &mut name_rng, &mut used_names);
+            wild_sites.push(WildSite { id: wild_sites.len() as u32, name, cell, kind });
+            taken.push(u);
+            per_kind[kind as usize] += 1;
+        }
+    }
+
     // Особые охотничьи/караванные тропы от ближайших пограничных поселений к стоянкам и руинам
     let mut routed_trails = 0usize;
     for ws in &wild_sites {
-        if routed_trails >= 8 {
+        if routed_trails >= 24 {
             break;
         }
         let (wx, wy) = grid.xy(ws.cell);
@@ -2457,11 +2530,6 @@ pub fn simulate(
         realms,
         trade_routes,
     }
-}
-
-#[inline]
-fn world_elev_or_incision_score(incised: f32, alluvium: f32) -> f32 {
-    ((incised / 1.2) + (alluvium / 0.10)).clamp(0.0, 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -5,6 +5,8 @@ use fms_core::civilization::{
     route_land_road, route_sea_lane, CivilizationOptions, SettlementRole, SettlementTier,
     WildSiteKind,
 };
+use fms_core::features::{FeatureKind, FeatureParams};
+use fms_core::resources::ResourceParams;
 use fms_core::geography::{LandmassKind, MarineZone};
 use fms_core::planet::{self, Planet, PlanetOptions};
 use fms_core::region::{self, route_region_road, Region, RegionOptions};
@@ -67,6 +69,8 @@ struct PhysWorldKey {
     tilt_tenths: i64,
     solar_tenths: i64,
     rot_milli: i64,
+    resources: ResourceParams,
+    features: FeatureParams,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -319,6 +323,17 @@ impl StudioApp {
             .unwrap_or(false)
     }
 
+    /// Список чисел через запятую (`1,0,2`); пропущенные и неверные остаются по умолчанию.
+    fn parse_list<T: Copy + Ord + std::str::FromStr>(q: &HashMap<String, String>, key: &str, out: &mut [T], max: T) {
+        if let Some(list) = q.get(key) {
+            for (slot, item) in out.iter_mut().zip(list.split(',')) {
+                if let Ok(v) = item.trim().parse::<T>() {
+                    *slot = v.min(max);
+                }
+            }
+        }
+    }
+
     fn parse_world_opts(q: &HashMap<String, String>) -> (WorldKey, PlanetOptions) {
         let seed = q
             .get("seed")
@@ -375,7 +390,18 @@ impl StudioApp {
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
 
+        let mut resources = ResourceParams::default();
+        Self::parse_list(q, "res", &mut resources.abundance_pct, 300);
+        let mut features = FeatureParams::default();
+        if let Some(v) = q.get("ruins").and_then(|s| s.parse::<u8>().ok()) {
+            features.ruins = v.min(40);
+        }
+        Self::parse_list(q, "anom", &mut features.anomalies, 5);
+        Self::parse_list(q, "cata", &mut features.catastrophes, 4);
+
         let mut opt = PlanetOptions::new(&seed);
+        opt.resources = resources.clone();
+        opt.features = features.clone();
         opt.tectonic.w = w;
         opt.tectonic.target_continents = continents;
         opt.tectonic.activity = activity;
@@ -394,6 +420,8 @@ impl StudioApp {
             tilt_tenths: (tilt * 10.0).round() as i64,
             solar_tenths: (solar * 10.0).round() as i64,
             rot_milli: (rot * 1000.0).round() as i64,
+            resources,
+            features,
         };
         let civ = CivKey { realms, cities, routes, target_realms, salt };
         (WorldKey { phys, civ }, opt)
@@ -408,10 +436,15 @@ impl StudioApp {
     fn world_query_string(k: &WorldKey, style: Style, target_w: usize) -> String {
         let p = &k.phys;
         let c = &k.civ;
+        let join = |v: Vec<String>| v.join(",");
+        let res = join(p.resources.abundance_pct.iter().map(|v| v.to_string()).collect());
+        let anom = join(p.features.anomalies.iter().map(|v| v.to_string()).collect());
+        let cata = join(p.features.catastrophes.iter().map(|v| v.to_string()).collect());
         format!(
-            "seed={}&w={}&continents={}&activity={:.3}&water_depth={:.3}&tilt={:.1}&solar={:.1}&rotation={:.3}&civ_realms={}&civ_cities={}&civ_routes={}&target_realms={}&civ_salt={}&style={}&target_w={}",
+            "seed={}&w={}&res={res}&ruins={}&anom={anom}&cata={cata}&continents={}&activity={:.3}&water_depth={:.3}&tilt={:.1}&solar={:.1}&rotation={:.3}&civ_realms={}&civ_cities={}&civ_routes={}&target_realms={}&civ_salt={}&style={}&target_w={}",
             url_encode(&p.seed),
             p.w,
+            p.features.ruins,
             p.continents,
             p.activity_milli as f64 / 1000.0,
             p.water_milli as f64 / 1000.0,
@@ -1334,6 +1367,17 @@ fn region_cell_latlon(reg: &Region, span_lon_deg: f64, cell: usize) -> [f64; 2] 
     [lat, ((lon + 540.0).rem_euclid(360.0) - 180.0)]
 }
 
+fn wild_subkind(kind: WildSiteKind) -> &'static str {
+    match kind {
+        WildSiteKind::HunterCamp => "camp",
+        WildSiteKind::Mine => "mine",
+        WildSiteKind::Shaft => "shaft",
+        WildSiteKind::LoggingCamp => "logging",
+        WildSiteKind::FishingCamp => "fishing",
+        WildSiteKind::Saltworks => "saltworks",
+    }
+}
+
 fn collect_world_waypoints(planet: &Planet, wp: &WorldProj) -> Vec<WaypointDto> {
     let mut out = Vec::new();
     let mut seen_cells = std::collections::HashSet::new();
@@ -1371,16 +1415,32 @@ fn collect_world_waypoints(planet: &Planet, wp: &WorldProj) -> Vec<WaypointDto> 
         let p = wp.project(lat, lon);
         if !in_fr(p) { continue; }
         seen_cells.insert(ws.cell);
-        let (sk, sub) = match ws.kind {
-            WildSiteKind::HunterCamp => ("camp", "стоянка охотников"),
-            WildSiteKind::Ruins => ("ruins", "древние руины"),
-        };
+        let (sk, sub) = (wild_subkind(ws.kind), ws.kind.name().to_lowercase());
         out.push(WaypointDto {
             id: format!("ws_{}", ws.id),
             kind: "wild",
             subkind: sk,
             name: ws.name.clone(),
-            subtitle: sub.to_string(),
+            subtitle: sub,
+            lat,
+            lon,
+            x: p[0],
+            y: p[1],
+        });
+    }
+
+    for f in &planet.features {
+        let (cx, cy) = planet.grid.xy(f.cell);
+        let (lat, lon) = (planet.grid.lat_deg(cy), planet.grid.lon_deg(cx));
+        let p = wp.project(lat, lon);
+        if !in_fr(p) { continue; }
+        seen_cells.insert(f.cell);
+        out.push(WaypointDto {
+            id: format!("ft_{}", f.id),
+            kind: "feature",
+            subkind: f.kind.slug(),
+            name: f.name.clone(),
+            subtitle: f.kind.name().to_lowercase(),
             lat,
             lon,
             x: p[0],
@@ -1472,16 +1532,13 @@ fn collect_region_waypoints(planet: &Planet, reg: &Region, rp: &RegionProj) -> V
         let (lat, lon) = (planet.grid.lat_deg(wy), planet.grid.lon_deg(wx));
         if let Some(p) = rp.project_lat_lon(lat, lon) {
             if in_fr(p) {
-                let (sk, sub) = match ws.kind {
-                    WildSiteKind::HunterCamp => ("camp", "стоянка охотников"),
-                    WildSiteKind::Ruins => ("ruins", "древние руины"),
-                };
+                let (sk, sub) = (wild_subkind(ws.kind), ws.kind.name().to_lowercase());
                 out.push(WaypointDto {
                     id: format!("ws_{}", ws.id),
                     kind: "wild",
                     subkind: sk,
                     name: ws.name.clone(),
-                    subtitle: sub.to_string(),
+                    subtitle: sub,
                     lat,
                     lon,
                     x: p[0],
@@ -1896,10 +1953,7 @@ fn build_inspect_json(
         let d = planet.grid.spherical_dist_km(u_pt, planet.grid.unit_vec(wx, wy));
         if d < nearest_wild_dist {
             nearest_wild_dist = d;
-            let k = match ws.kind {
-                WildSiteKind::HunterCamp => "стоянка",
-                WildSiteKind::Ruins => "руины",
-            };
+            let k = ws.kind.name().to_lowercase();
             nearest_wild = format!("{} ({k})", ws.name);
         }
     }
@@ -1997,6 +2051,19 @@ fn build_inspect_json(
     );
     out.push_str(",\"wild_reason\":");
     push_json_str(&mut out, wild_reason);
+    // Аномалии и следы катастроф, в зоне которых лежит точка.
+    let zones: Vec<&str> = planet
+        .features
+        .iter()
+        .filter(|f| f.kind != FeatureKind::Ruins)
+        .filter(|f| {
+            let (fx, fy) = planet.grid.xy(f.cell);
+            planet.grid.spherical_dist_km(u_pt, planet.grid.unit_vec(fx, fy)) <= f.radius_km
+        })
+        .map(|f| f.name.as_str())
+        .collect();
+    out.push_str(",\"zones\":");
+    push_json_str(&mut out, &zones.join(", "));
     out.push_str(",\"nearest_wild_site\":");
     push_json_str(&mut out, &nearest_wild);
     out.push_str(",\"biome\":");

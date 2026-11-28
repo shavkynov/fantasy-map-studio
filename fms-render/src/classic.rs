@@ -7,11 +7,13 @@ use crate::png::base64_encode;
 use crate::proj::{wrap_lon_deg, RegionProj, WorldProj};
 use crate::terrain::{
     choose_region_window, generate_world_ocean_labels, pick_ocean_hub, plains_shift_km,
-    trace_ocean_currents, DepositPin, MapLabel, OverlayModel, OverlayRoute, PoiPin,
+    trace_ocean_currents, DepositPin, FeaturePin, MapLabel, OverlayModel, OverlayRoute, PoiPin,
     RenderOptions, SampledGrid, SettlementPin, Style, WaterfallPin, WildSitePin,
 };
 use crate::RenderOutput;
 use fms_core::biomes::Biome;
+use crate::icons;
+use fms_core::features::FeatureKind;
 use fms_core::civilization::{RouteKind, SettlementRole, SettlementTier, WildSiteKind};
 use fms_core::geography::LandmassKind;
 use fms_core::hydrology::River;
@@ -3011,11 +3013,72 @@ fn realm_label_paths(planet: &Planet, grid: &ClassicGrid) -> Vec<RealmArc> {
 
 // ---------- Выбор угла легенды (0.89.0 drawLegend) ----------
 
+fn icon_scale(kind: &str) -> f64 {
+    match kind {
+        "capital" => 1.25,
+        "metropolis" => 1.15,
+        "city" => 1.05,
+        "town" | "port" | "fortress" | "minetown" | "oasis" | "riverhub" | "market" => 0.92,
+        "village" => 0.85,
+        "mine" | "shaft" | "logging" | "camp" | "fishing" | "saltworks" => 0.95,
+        "ruins" => 0.9,
+        _ => 1.45,
+    }
+}
+
+fn draw_icon(cv: &mut MiniCanvas, kind: &str, x: f64, y: f64, s: f64, ink: [f64; 3], paper: [f64; 3]) {
+    use icons::Shape;
+    let at = |p: &[[f64; 2]]| -> Vec<[f64; 2]> { p.iter().map(|q| [x + q[0] * s, y + q[1] * s]).collect() };
+    for shape in icons::shapes(kind) {
+        match shape {
+            Shape::Body(p) => {
+                let q = at(p);
+                cv.fill_poly(&q, paper, 1.0);
+                cv.stroke_poly(&q, true, ink, 1.15 * s, 1.0);
+            }
+            Shape::Solid(p) => cv.fill_poly(&at(p), ink, 1.0),
+            Shape::Line(p) => cv.stroke_poly(&at(p), false, ink, 1.3 * s, 1.0),
+            Shape::Disc(cx, cy, r) => {
+                cv.fill_circle(x + cx * s, y + cy * s, r * s + 0.55 * s, ink, 1.0);
+                cv.fill_circle(x + cx * s, y + cy * s, r * s - 0.55 * s, paper, 1.0);
+            }
+            Shape::Dot(cx, cy, r) => cv.fill_circle(x + cx * s, y + cy * s, r * s, ink, 1.0),
+        }
+    }
+}
+
+/// Цвет значка и зоны особенности: в цветном стиле аномалии и катастрофы выделены.
+fn feature_color(th: &ClassicTheme, kind: &str) -> ([f64; 3], &'static str) {
+    use fms_core::features::{AnomalyKind, CatastropheKind};
+    if th.is_color {
+        if AnomalyKind::ALL.iter().any(|&a| FeatureKind::Anomaly(a).slug() == kind) {
+            return ([98.0, 42.0, 128.0], "#622a80");
+        }
+        if CatastropheKind::ALL.iter().any(|&c| FeatureKind::Catastrophe(c).slug() == kind) {
+            return ([142.0, 40.0, 28.0], "#8e281c");
+        }
+    }
+    (th.ink, th.ink_hex)
+}
+
+/// Виды значков, присутствующие на листе, в порядке легенды.
+fn legend_kinds(settlements: &[SettlementPin], wild_sites: &[WildSitePin], features: &[FeaturePin]) -> Vec<(&'static str, &'static str)> {
+    icons::KINDS
+        .iter()
+        .copied()
+        .filter(|(k, _)| {
+            settlements.iter().any(|s| s.kind == *k)
+                || wild_sites.iter().any(|s| s.kind == *k)
+                || features.iter().any(|f| f.kind == *k)
+        })
+        .collect()
+}
+
 fn classic_legend_rect(
     grid: &ClassicGrid,
     is_world: bool,
     realms_n: usize,
-    setts_n: usize,
+    kinds_n: usize,
     has_roads: bool,
     has_sea_routes: bool,
 ) -> [f64; 4] {
@@ -3025,12 +3088,12 @@ fn classic_legend_rect(
     let pad = 12.0 * k;
     let rows_cnt = 4
         + if realms_n > 0 { 1 + realms_n.min(8) } else { 0 }
-        + if setts_n > 0 { 1 + 3 } else { 0 }
+        + if kinds_n > 0 { 1 + kinds_n.div_ceil(2) } else { 0 }
         + if has_roads { 1 } else { 0 }
         + if has_sea_routes { 1 } else { 0 }
         + if realms_n > 0 { 1 } else { 0 };
-    let bw = 205.0 * k;
-    let bh = (rows_cnt as f64 * row_h + pad * 2.0).min(fh * 0.65);
+    let bw = 270.0 * k;
+    let bh = (rows_cnt as f64 * row_h + pad * 2.0).min(fh * 0.92);
     let m = 22.0 * k;
     let _ = is_world;
     let cands = [
@@ -3167,16 +3230,72 @@ fn settlement_kind(role: SettlementRole, tier: SettlementTier) -> &'static str {
             SettlementRole::Capital => "capital",
             SettlementRole::Port => "port",
             SettlementRole::PassFortress => "fortress",
-            SettlementRole::MiningTown => "mine",
-            _ => match tier {
-                SettlementTier::Town => "town",
-                SettlementTier::Village => "village",
-                SettlementTier::City => "city",
-                SettlementTier::Metropolis => "metropolis",
-                SettlementTier::Capital => "capital",
-            },
+            SettlementRole::MiningTown => "minetown",
+            SettlementRole::OasisTown => "oasis",
+            SettlementRole::RiverHub => "riverhub",
+            SettlementRole::MarketTown if tier == SettlementTier::Town => "market",
+            SettlementRole::MarketTown => "village",
         },
     }
+}
+
+fn wild_site_kind(kind: WildSiteKind) -> &'static str {
+    match kind {
+        WildSiteKind::HunterCamp => "camp",
+        WildSiteKind::Mine => "mine",
+        WildSiteKind::Shaft => "shaft",
+        WildSiteKind::LoggingCamp => "logging",
+        WildSiteKind::FishingCamp => "fishing",
+        WildSiteKind::Saltworks => "saltworks",
+    }
+}
+
+/// Значки и контуры зон особенностей мира; `project` возвращает `None` вне листа.
+fn feature_pins(planet: &Planet, project: impl Fn(f64, f64) -> Option<[f64; 2]>, max_jump: f64) -> Vec<FeaturePin> {
+    let zone = |radius_km: f64, lat: f64, lon: f64| {
+        let mut parts: Vec<Vec<[f64; 2]>> = vec![Vec::new()];
+        let d = radius_km / planet.grid.radius_km;
+        let (p1, l1) = (lat.to_radians(), lon.to_radians());
+        for step in 0..=72 {
+            let b = step as f64 / 72.0 * std::f64::consts::TAU;
+            let p2 = (p1.sin() * d.cos() + p1.cos() * d.sin() * b.cos()).asin();
+            let l2 = l1 + (b.sin() * d.sin() * p1.cos()).atan2(d.cos() - p1.sin() * p2.sin());
+            let q = project(p2.to_degrees(), (l2.to_degrees() + 540.0) % 360.0 - 180.0);
+            let last = parts.last().and_then(|v| v.last()).copied();
+            match q {
+                Some(q) if last.map_or(true, |l| (l[0] - q[0]).abs() < max_jump) => {
+                    if let Some(part) = parts.last_mut() {
+                        part.push(q);
+                    }
+                }
+                Some(q) => parts.push(vec![q]),
+                None => parts.push(Vec::new()),
+            }
+        }
+        parts.retain(|v| v.len() > 1);
+        parts
+    };
+    planet
+        .features
+        .iter()
+        .filter_map(|f| {
+            let (cx, cy) = planet.grid.xy(f.cell);
+            let (lat, lon) = (planet.grid.lat_deg(cy), planet.grid.lon_deg(cx));
+            let [x, y] = project(lat, lon)?;
+            Some(FeaturePin {
+                id: format!("feat_{}", f.id),
+                name: f.name.clone(),
+                kind: f.kind.slug(),
+                title: f.kind.name(),
+                description: f.kind.description(),
+                x,
+                y,
+                lat,
+                lon,
+                zone: if f.kind == FeatureKind::Ruins { Vec::new() } else { zone(f.radius_km, lat, lon) },
+            })
+        })
+        .collect()
 }
 
 fn settlement_subtitle_label(role: SettlementRole, tier: SettlementTier) -> String {
@@ -3252,6 +3371,7 @@ fn compose_scene(
     roads: &RoadScene,
     settlements: &[SettlementPin],
     wild_sites: &[WildSitePin],
+    features: &[FeaturePin],
     deposits: &[DepositPin],
     pois: &[PoiPin],
     labels: &[MapLabel],
@@ -3611,8 +3731,9 @@ fn compose_scene(
             let _ = writeln!(svg, r#"  <path d="{}" stroke="{p_hex}" stroke-width="{:.2}"/>"#, h_b.d, 1.3 * k);
         }
     }
-    let mut br_b = PathBatch::default();
+    // Каждый мост — отдельный путь с якорем: при приближении он не растёт вместе с картой.
     for &(pt, dir, cls) in &roads.bridges {
+        let mut br_b = PathBatch::default();
         let l = dir[0].hypot(dir[1]).max(1e-6);
         let (ux, uy) = (dir[0] / l, dir[1] / l);
         let (px, py) = (-uy, ux);
@@ -3623,9 +3744,7 @@ fn compose_scene(
             br_b.move_line(p0, p1);
             cv.stroke_seg(p0, p1, th.ink, 1.3 * k, 0.95);
         }
-    }
-    if !br_b.d.is_empty() {
-        let _ = writeln!(svg, r#"  <path d="{}" stroke="{}" stroke-width="{:.2}"/>"#, br_b.d, th.ink_hex, 1.3 * k);
+        let _ = writeln!(svg, r#"  <path class="bridge" data-ax="{:.1}" data-ay="{:.1}" d="{}" stroke="{}" stroke-width="{:.2}"/>"#, pt[0], pt[1], br_b.d, th.ink_hex, 1.3 * k);
     }
     let _ = writeln!(svg, "</g>");
 
@@ -4017,44 +4136,15 @@ fn compose_scene(
     let _ = writeln!(svg, r#"<g id="layer-settlements" clip-path="url(#fmsFrameClip)" stroke-linecap="round" stroke-linejoin="round">"#);
     let mut occupied: Vec<Rect> = Vec::new();
 
-    // Поселения, к которым подходят видимые дороги или морские пути, отображаем и на карте мира, чтобы дороги не обрывались
-    let is_route_endpoint = |sx: f64, sy: f64| -> bool {
-        let thr2 = (14.0 * k) * (14.0 * k);
-        let check_poly = |pts: &[[f64; 2]]| -> bool {
-            if let (Some(&a), Some(&b)) = (pts.first(), pts.last()) {
-                let da = (a[0] - sx) * (a[0] - sx) + (a[1] - sy) * (a[1] - sy);
-                let db = (b[0] - sx) * (b[0] - sx) + (b[1] - sy) * (b[1] - sy);
-                if da <= thr2 || db <= thr2 {
-                    return true;
-                }
-            }
-            false
-        };
-        roads.highways.iter().any(|p| check_poly(p))
-            || roads.roads.iter().any(|p| check_poly(p))
-            || roads.trails.iter().any(|p| check_poly(p))
-            || roads.sea_routes.iter().any(|r| check_poly(&r.pts))
-    };
-
-    let mut ordered_st: Vec<&SettlementPin> = settlements
-        .iter()
-        .filter(|s| {
-            if is_world {
-                matches!(s.kind, "capital" | "metropolis" | "city" | "port" | "fortress" | "mine")
-                    || is_route_endpoint(s.x, s.y)
-            } else {
-                true
-            }
-        })
-        .collect();
+    let mut ordered_st: Vec<&SettlementPin> = settlements.iter().collect();
     let st_rank = |kd: &str| match kd {
         "capital" => 0,
         "metropolis" => 1,
         "city" => 2,
         "port" => 3,
-        "town" => 4,
-        "fortress" => 5,
-        "mine" => 6,
+        "fortress" => 4,
+        "minetown" => 5,
+        "town" | "market" | "oasis" | "riverhub" => 6,
         _ => 7,
     };
     ordered_st.sort_by_key(|s| st_rank(s.kind));
@@ -4073,69 +4163,15 @@ fn compose_scene(
             xml_escape(&st.name), xml_escape(&st.subtitle), st.kind, st.lat, st.lon
         );
         let _ = writeln!(svg, r#"    <circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="transparent" stroke="none"/>"#, 8.5 * k);
-        match st.kind {
-            "capital" => {
-                let r = 6.5 * k;
-                let pts = [[x, y - r], [x + r, y], [x, y + r], [x - r, y]];
-                cv.fill_poly(&pts, th.paper, 1.0);
-                cv.stroke_poly(&pts, true, th.ink, 1.8 * k, 1.0);
-                cv.fill_circle(x, y, 2.0 * k, th.ink, 1.0);
-                let _ = writeln!(svg, r#"    <polygon points="{x:.1},{:.1} {:.1},{y:.1} {x:.1},{:.1} {:.1},{y:.1}" fill="{paper_hex}" stroke="{}" stroke-width="{:.2}"/><circle cx="{x:.1}" cy="{y:.1}" r="{:.2}" fill="{}"/>"#, y - r, x + r, y + r, x - r, th.ink_hex, 1.8 * k, 2.0 * k, th.ink_hex);
-            }
-            "metropolis" => {
-                let ro = 7.4 * k;
-                let r = 5.4 * k;
-                let outer = [[x, y - ro], [x + ro, y], [x, y + ro], [x - ro, y]];
-                let inner = [[x, y - r], [x + r, y], [x, y + r], [x - r, y]];
-                cv.stroke_poly(&outer, true, th.ink, 1.15 * k, 0.92);
-                cv.fill_poly(&inner, th.ink, 1.0);
-                let _ = writeln!(svg, r#"    <polygon points="{x:.1},{:.1} {:.1},{y:.1} {x:.1},{:.1} {:.1},{y:.1}" fill="{paper_hex}" stroke="{}" stroke-width="{:.2}"/><polygon points="{x:.1},{:.1} {:.1},{y:.1} {x:.1},{:.1} {:.1},{y:.1}" fill="{}" stroke="{}" stroke-width="{:.2}"/>"#, y - ro, x + ro, y + ro, x - ro, th.ink_hex, 1.15 * k, y - r, x + r, y + r, x - r, th.ink_hex, th.ink_hex, 1.4 * k);
-            }
-            "city" => {
-                let r = 4.6 * k;
-                let pts = [[x, y - r], [x + r, y], [x, y + r], [x - r, y]];
-                cv.fill_poly(&pts, th.ink, 1.0);
-                let _ = writeln!(svg, r#"    <polygon points="{x:.1},{:.1} {:.1},{y:.1} {x:.1},{:.1} {:.1},{y:.1}" fill="{}" stroke="{}" stroke-width="{:.2}"/>"#, y - r, x + r, y + r, x - r, th.ink_hex, th.ink_hex, 1.4 * k);
-            }
-            "town" => {
-                let r = 3.5 * k;
-                let pts = [[x, y - r], [x + r, y], [x, y + r], [x - r, y]];
-                cv.fill_poly(&pts, th.paper, 1.0);
-                cv.stroke_poly(&pts, true, th.ink, 1.4 * k, 1.0);
-                let _ = writeln!(svg, r#"    <polygon points="{x:.1},{:.1} {:.1},{y:.1} {x:.1},{:.1} {:.1},{y:.1}" fill="{paper_hex}" stroke="{}" stroke-width="{:.2}"/>"#, y - r, x + r, y + r, x - r, th.ink_hex, 1.4 * k);
-            }
-            "village" => {
-                cv.fill_circle(x, y, 2.0 * k, th.ink, 0.90);
-                let _ = writeln!(svg, r#"    <circle cx="{x:.1}" cy="{y:.1}" r="{:.2}" fill="{}" stroke="{paper_hex}" stroke-width="{:.2}"/>"#, 2.0 * k, th.ink_hex, 0.6 * k);
-            }
-            "port" => {
-                cv.stroke_seg([x, y - 2.1 * k], [x, y + 3.8 * k], th.ink, 1.4 * k, 1.0);
-                cv.stroke_seg([x - 2.6 * k, y - 0.6 * k], [x + 2.6 * k, y - 0.6 * k], th.ink, 1.4 * k, 1.0);
-                let arc = quad_curve_pts([x - 3.6 * k, y + 1.0 * k], [x, y + 6.5 * k], [x + 3.6 * k, y + 1.0 * k], 4);
-                cv.stroke_poly(&arc, false, th.ink, 1.4 * k, 1.0);
-                let _ = writeln!(svg, r#"    <g fill="none" stroke="{}" stroke-width="{:.2}"><circle cx="{x:.1}" cy="{:.1}" r="{:.2}"/><path d="M{x:.1},{:.1} L{x:.1},{:.1} M{:.1},{:.1} L{:.1},{:.1} M{:.1},{:.1} Q{x:.1},{:.1} {:.1},{:.1}"/></g>"#, th.ink_hex, 1.4 * k, y - 3.4 * k, 1.3 * k, y - 2.1 * k, y + 3.8 * k, x - 2.6 * k, y - 0.6 * k, x + 2.6 * k, y - 0.6 * k, x - 3.6 * k, y + 1.0 * k, y + 6.5 * k, x + 3.6 * k, y + 1.0 * k);
-            }
-            "fortress" => {
-                let pts = [[x - 3.8 * k, y - 3.0 * k], [x + 3.8 * k, y - 3.0 * k], [x + 3.8 * k, y + 3.6 * k], [x - 3.8 * k, y + 3.6 * k]];
-                cv.fill_poly(&pts, th.paper, 1.0);
-                cv.stroke_poly(&pts, true, th.ink, 1.5 * k, 1.0);
-                let _ = writeln!(svg, r#"    <rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" fill="{paper_hex}" stroke="{}" stroke-width="{:.2}"/><path d="M{:.1},{:.1} v{:.1} M{x:.1},{:.1} v{:.1} M{:.1},{:.1} v{:.1}" stroke="{}" stroke-width="{:.2}"/>"#, x - 3.8 * k, y - 3.0 * k, 7.6 * k, 6.6 * k, th.ink_hex, 1.5 * k, x - 3.8 * k, y - 3.0 * k, -2.2 * k, y - 3.0 * k, -2.2 * k, x + 3.8 * k, y - 3.0 * k, -2.2 * k, th.ink_hex, 1.4 * k);
-            }
-            "mine" => {
-                cv.stroke_seg([x - 4.0 * k, y - 4.0 * k], [x + 4.0 * k, y + 4.0 * k], th.ink, 1.8 * k, 1.0);
-                cv.stroke_seg([x + 4.0 * k, y - 4.0 * k], [x - 4.0 * k, y + 4.0 * k], th.ink, 1.8 * k, 1.0);
-                let _ = writeln!(svg, r#"    <path d="M{:.1},{:.1} L{:.1},{:.1} M{:.1},{:.1} L{:.1},{:.1} M{:.1},{:.1} L{:.1},{:.1} M{:.1},{:.1} L{:.1},{:.1}" fill="none" stroke="{}" stroke-width="{:.2}"/>"#, x - 4.0 * k, y - 4.0 * k, x + 4.0 * k, y + 4.0 * k, x + 4.0 * k, y - 4.0 * k, x - 4.0 * k, y + 4.0 * k, x - 5.5 * k, y - 2.2 * k, x - 2.4 * k, y - 5.4 * k, x + 5.5 * k, y - 2.2 * k, x + 2.4 * k, y - 5.4 * k, th.ink_hex, 1.7 * k);
-            }
-            _ => {
-                cv.fill_circle(x, y, 2.2 * k, th.ink, 1.0);
-                let _ = writeln!(svg, r#"    <circle cx="{x:.1}" cy="{y:.1}" r="{:.2}" fill="{}"/>"#, 2.2 * k, th.ink_hex);
-            }
-        }
+        let sym = icon_scale(st.kind) * k;
+        draw_icon(&mut cv, st.kind, x, y, sym, th.ink, th.paper);
+        let _ = writeln!(svg, "    {}", icons::svg(st.kind, x, y, sym, th.ink_hex, paper_hex));
         let _ = writeln!(svg, "  </g>");
     }
     let _ = writeln!(svg, "</g>");
 
-    // 10a. Дикие стоянки охотников и древние руины в необжитых биомах
+    // 10a. Временные поселения (добыча и промыслы)
+    let paper_hex = if th.is_color { "#faf7ee" } else { th.sym_paper_hex };
     let _ = writeln!(svg, r#"<g id="layer-wildsites" clip-path="url(#fmsFrameClip)" stroke-linecap="round" stroke-linejoin="round">"#);
     for ws in wild_sites {
         let (x, y) = (ws.x, ws.y);
@@ -4143,35 +4179,48 @@ fn compose_scene(
             continue;
         }
         occupied.push(Rect { x: x - 6.0 * k, y: y - 6.0 * k, w: 12.0 * k, h: 12.0 * k });
-        match ws.kind {
-            "camp" => {
-                let s = 3.8 * k;
-                let tent = [[x - s, y + s * 0.7], [x, y - s * 0.9], [x + s, y + s * 0.7]];
-                cv.stroke_poly(&tent, true, th.ink, 1.15 * k, 0.78);
-                cv.stroke_seg([x, y - s * 0.9], [x, y + s * 0.7], th.ink, 0.85 * k, 0.70);
-                let _ = writeln!(
-                    svg,
-                    r#"  <g opacity="0.78"><path d="M{:.1},{:.1} L{x:.1},{:.1} L{:.1},{:.1} Z M{x:.1},{:.1} L{x:.1},{:.1}" fill="none" stroke="{}" stroke-width="{:.2}"/><title>{}</title></g>"#,
-                    x - s, y + s * 0.7, y - s * 0.9, x + s, y + s * 0.7, y - s * 0.9, y + s * 0.7, th.ink_hex, 1.15 * k, xml_escape(&ws.name)
-                );
-            }
-            _ => {
-                let s = 3.5 * k;
-                cv.stroke_seg([x - s, y + s * 0.7], [x + s, y + s * 0.7], th.ink, 1.1 * k, 0.78);
-                for dx in [-s * 0.65, 0.0, s * 0.65] {
-                    cv.stroke_seg([x + dx, y + s * 0.7], [x + dx, y - s * 0.6], th.ink, 1.1 * k, 0.78);
-                }
-                let _ = writeln!(
-                    svg,
-                    r#"  <g opacity="0.78"><path d="M{:.1},{:.1} L{:.1},{:.1} M{:.1},{:.1} L{:.1},{:.1} M{x:.1},{:.1} L{x:.1},{:.1} M{:.1},{:.1} L{:.1},{:.1}" fill="none" stroke="{}" stroke-width="{:.2}"/><title>{}</title></g>"#,
-                    x - s, y + s * 0.7, x + s, y + s * 0.7,
-                    x - s * 0.65, y + s * 0.7, x - s * 0.65, y - s * 0.65,
-                    y + s * 0.7, y - s * 0.35,
-                    x + s * 0.65, y + s * 0.7, x + s * 0.65, y - s * 0.8,
-                    th.ink_hex, 1.1 * k, xml_escape(&ws.name)
-                );
-            }
+        let sym = icon_scale(ws.kind) * k;
+        draw_icon(&mut cv, ws.kind, x, y, sym, th.ink, th.paper);
+        let title = icons::KINDS.iter().find(|(kd, _)| *kd == ws.kind).map_or("", |(_, t)| t);
+        let _ = writeln!(
+            svg,
+            r#"  <g class="site-icon" data-name="{}" data-sub="{title}" data-desc="Временное поселение." data-kind="{}" data-lat="{:.4}" data-lon="{:.4}" style="cursor:pointer"><circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="transparent"/>{}<title>{}</title></g>"#,
+            xml_escape(&ws.name), ws.kind, ws.lat, ws.lon, 8.0 * k,
+            icons::svg(ws.kind, x, y, sym, th.ink_hex, paper_hex), xml_escape(&ws.name)
+        );
+    }
+    let _ = writeln!(svg, "</g>");
+
+    // 10a'. Руины, аномалии и следы катастроф с зонами влияния
+    let _ = writeln!(svg, r#"<g id="layer-features" clip-path="url(#fmsFrameClip)" stroke-linecap="round" stroke-linejoin="round">"#);
+    for f in features {
+        let (col, col_hex) = feature_color(&th, f.kind);
+        for part in &f.zone {
+            let mut batch = PathBatch::default();
+            batch.polyline(part, false);
+            cv.stroke_dashed(part, 7.0 * k, 6.0 * k, col, 1.5 * k, 0.8);
+            let _ = writeln!(
+                svg,
+                r#"  <path class="zone" d="{}" fill="none" stroke="{col_hex}" stroke-width="{:.2}" stroke-dasharray="{:.1} {:.1}" opacity="0.8"/>"#,
+                batch.d, 1.5 * k, 7.0 * k, 6.0 * k
+            );
         }
+    }
+    for f in features {
+        let (x, y) = (f.x, f.y);
+        if x < fx + 6.0 || x > fx + fw - 6.0 || y < fy + 6.0 || y > fy + fh - 6.0 {
+            continue;
+        }
+        let (col, col_hex) = feature_color(&th, f.kind);
+        let sym = icon_scale(f.kind) * k;
+        occupied.push(Rect { x: x - 8.0 * sym, y: y - 8.0 * sym, w: 16.0 * sym, h: 16.0 * sym });
+        draw_icon(&mut cv, f.kind, x, y, sym, col, th.paper);
+        let _ = writeln!(
+            svg,
+            r#"  <g class="site-icon" data-name="{}" data-sub="{}" data-desc="{}" data-kind="{}" data-lat="{:.4}" data-lon="{:.4}" style="cursor:pointer"><circle cx="{x:.1}" cy="{y:.1}" r="{:.1}" fill="transparent"/>{}<title>{}</title></g>"#,
+            xml_escape(&f.name), xml_escape(f.title), xml_escape(f.description), f.kind, f.lat, f.lon, 9.0 * sym,
+            icons::svg(f.kind, x, y, sym, col_hex, paper_hex), xml_escape(&f.name)
+        );
     }
     let _ = writeln!(svg, "</g>");
 
@@ -4271,7 +4320,7 @@ fn compose_scene(
             _ => 9.2,
         } * k;
         let txt = if st.kind == "capital" { st.name.to_uppercase() } else { st.name.clone() };
-        let off = 7.5 * k;
+        let off = (7.0 * icon_scale(st.kind) + 1.8) * k;
         let cands = [
             (st.x + off, st.y - fs * 0.1, 0u8, "start"),
             (st.x - off, st.y - fs * 0.1, 1u8, "end"),
@@ -4295,12 +4344,35 @@ fn compose_scene(
         });
         occupied.push(b);
         let bold = if matches!(st.kind, "capital" | "metropolis") { r#" font-weight="700""# } else { "" };
-        let ital = if st.kind == "mine" { r#" font-style="italic""# } else { "" };
+        let ital = if st.kind == "minetown" { r#" font-style="italic""# } else { "" };
         let _ = writeln!(
             svg,
-            r#"  <text x="{cx:.1}" y="{:.1}" text-anchor="{anchor}" font-size="{fs:.1}"{bold}{ital} fill="{}" stroke="{halo_ink_col}" stroke-width="{:.2}">{}</text>"#,
-            cy + fs * 0.33, th.ink_hex, fs * 0.30, xml_escape(&txt)
+            r#"  <text x="{cx:.1}" y="{:.1}" data-ax="{:.1}" data-ay="{:.1}" text-anchor="{anchor}" font-size="{fs:.1}"{bold}{ital} fill="{}" stroke="{halo_ink_col}" stroke-width="{:.2}">{}</text>"#,
+            cy + fs * 0.33, st.x, st.y, th.ink_hex, fs * 0.30, xml_escape(&txt)
         );
+    }
+
+    // Названия особенностей важнее названий временных поселений.
+    for f in features {
+        let fs = if f.kind == "ruins" { 8.4 * k } else { 10.0 * k };
+        let off = 10.0 * k;
+        let cands = [
+            (f.x, f.y + off + fs * 0.5, 2u8, "middle"),
+            (f.x + off, f.y, 0u8, "start"),
+            (f.x - off, f.y, 1u8, "end"),
+        ];
+        for &(cx, cy, al, anchor) in &cands {
+            let b = text_box(&f.name, cx, cy, fs, al, 2.5 * k);
+            if fr_box.contains_rect(&b) && !occupied.iter().any(|r| r.intersects(&b)) {
+                occupied.push(b);
+                let _ = writeln!(
+                    svg,
+                    r#"  <text x="{cx:.1}" y="{:.1}" data-ax="{:.1}" data-ay="{:.1}" text-anchor="{anchor}" font-size="{fs:.1}" font-style="italic" fill="{}" stroke="{halo_ink_col}" stroke-width="{:.2}">{}</text>"#,
+                    cy + fs * 0.33, f.x, f.y, feature_color(&th, f.kind).1, fs * 0.28, xml_escape(&f.name)
+                );
+                break;
+            }
+        }
     }
 
     for ws in wild_sites {
@@ -4308,7 +4380,7 @@ fn compose_scene(
             continue;
         }
         let fs = 8.4 * k;
-        let off = 6.0 * k;
+        let off = 8.5 * k;
         let cands = [
             (ws.x + off, ws.y - fs * 0.1, 0u8, "start"),
             (ws.x - off, ws.y - fs * 0.1, 1u8, "end"),
@@ -4320,8 +4392,8 @@ fn compose_scene(
                 occupied.push(b);
                 let _ = writeln!(
                     svg,
-                    r#"  <text x="{cx:.1}" y="{:.1}" text-anchor="{anchor}" font-size="{fs:.1}" font-style="italic" opacity="0.78" fill="{}" stroke="{halo_ink_col}" stroke-width="{:.2}">{}</text>"#,
-                    cy + fs * 0.33, th.ink_hex, fs * 0.28, xml_escape(&ws.name)
+                    r#"  <text x="{cx:.1}" y="{:.1}" data-ax="{:.1}" data-ay="{:.1}" text-anchor="{anchor}" font-size="{fs:.1}" font-style="italic" opacity="0.78" fill="{}" stroke="{halo_ink_col}" stroke-width="{:.2}">{}</text>"#,
+                    cy + fs * 0.33, ws.x, ws.y, th.ink_hex, fs * 0.28, xml_escape(&ws.name)
                 );
                 break;
             }
@@ -4410,25 +4482,23 @@ fn compose_scene(
                 cy += row_h;
             }
         }
-        if !settlements.is_empty() {
-            let _ = writeln!(svg, r#"  <text x="{x0:.1}" y="{cy:.1}" font-weight="700" font-size="{fs:.1}" dominant-baseline="middle" fill="{}">Поселения</text>"#, th.ink_hex);
+        let kinds = legend_kinds(settlements, wild_sites, features);
+        if !kinds.is_empty() {
+            let _ = writeln!(svg, r#"  <text x="{x0:.1}" y="{cy:.1}" font-weight="700" font-size="{fs:.1}" dominant-baseline="middle" fill="{}">Значки</text>"#, th.ink_hex);
             cy += row_h;
-            for (lbl, kind) in [("Столица", 0), ("Город", 1), ("Порт", 2)] {
-                let ix = x0 + 12.0 * k;
-                match kind {
-                    0 => { let _ = writeln!(svg, r#"  <polygon points="{ix:.1},{:.1} {:.1},{cy:.1} {ix:.1},{:.1} {:.1},{cy:.1}" fill="{}" stroke="{}" stroke-width="{:.2}"/>"#, cy - 5.0 * k, ix + 5.0 * k, cy + 5.0 * k, ix - 5.0 * k, th.sym_paper_hex, th.ink_hex, 1.4 * k); }
-                    1 => { let _ = writeln!(svg, r#"  <polygon points="{ix:.1},{:.1} {:.1},{cy:.1} {ix:.1},{:.1} {:.1},{cy:.1}" fill="{}" stroke="{}" stroke-width="{:.2}"/>"#, cy - 4.2 * k, ix + 4.2 * k, cy + 4.2 * k, ix - 4.2 * k, th.ink_hex, th.ink_hex, 1.2 * k); }
-                    _ => {
-                        let _ = writeln!(
-                            svg,
-                            r#"  <g fill="none" stroke="{}" stroke-width="{:.2}"><circle cx="{ix:.1}" cy="{:.1}" r="{:.2}"/><path d="M{ix:.1},{:.1} L{ix:.1},{:.1} M{:.1},{:.1} L{:.1},{:.1} M{:.1},{:.1} Q{ix:.1},{:.1} {:.1},{:.1}"/></g>"#,
-                            th.ink_hex, 1.2 * k, cy - 3.0 * k, 1.1 * k, cy - 1.9 * k, cy + 3.2 * k, ix - 2.2 * k, cy - 0.5 * k, ix + 2.2 * k, cy - 0.5 * k, ix - 3.0 * k, cy + 0.8 * k, cy + 5.2 * k, ix + 3.0 * k, cy + 0.8 * k
-                        );
-                    }
-                }
-                let _ = writeln!(svg, r#"  <text x="{xt:.1}" y="{cy:.1}" font-size="{fs:.1}" dominant-baseline="middle" fill="{}">{lbl}</text>"#, th.ink_hex);
-                cy += row_h;
+            let paper_hex = if th.is_color { "#faf7ee" } else { th.sym_paper_hex };
+            let col_w = (card[2] - 2.0 * pad) * 0.5;
+            for (n, (kind, label)) in kinds.iter().enumerate() {
+                let bx = x0 + (n % 2) as f64 * col_w;
+                let by = cy + (n / 2) as f64 * row_h;
+                let sym = 0.95 * k;
+                let _ = writeln!(
+                    svg,
+                    r#"  <g stroke-linecap="round" stroke-linejoin="round">{}</g><text x="{:.1}" y="{by:.1}" font-size="{:.1}" dominant-baseline="middle" fill="{}">{label}</text>"#,
+                    icons::svg(kind, bx + 8.0 * k, by, sym, th.ink_hex, paper_hex), bx + 19.0 * k, fs * 0.82, th.ink_hex
+                );
             }
+            cy += row_h * kinds.len().div_ceil(2) as f64;
         }
         let _ = writeln!(svg, r#"  <text x="{x0:.1}" y="{cy:.1}" font-weight="700" font-size="{fs:.1}" dominant-baseline="middle" fill="{}">Обозначения</text>"#, th.ink_hex);
         cy += row_h;
@@ -4583,10 +4653,7 @@ pub(crate) fn render_classic_world(planet: &Planet, seed: &str, opt: &RenderOpti
             WildSitePin {
                 id: format!("wild_{}", ws.id),
                 name: ws.name.clone(),
-                kind: match ws.kind {
-                    WildSiteKind::HunterCamp => "camp",
-                    WildSiteKind::Ruins => "ruins",
-                },
+                kind: wild_site_kind(ws.kind),
                 x: pr[0],
                 y: pr[1],
                 lat,
@@ -4594,6 +4661,7 @@ pub(crate) fn render_classic_world(planet: &Planet, seed: &str, opt: &RenderOpti
             }
         })
         .collect();
+    let features = feature_pins(planet, |lat, lon| Some(proj.project(lat, lon)), grid.frame[2] * 0.5);
     let deposits: Vec<DepositPin> = planet
         .resources
         .deposits
@@ -4655,7 +4723,7 @@ pub(crate) fn render_classic_world(planet: &Planet, seed: &str, opt: &RenderOpti
         .collect();
     let has_roads = !roads.roads.is_empty() || !roads.highways.is_empty() || !roads.trails.is_empty() || !roads.wild_trails.is_empty();
     let has_sea = !roads.sea_routes.is_empty();
-    let legend_rect = classic_legend_rect(&grid, true, legend_realms.len(), settlements.len(), has_roads, has_sea);
+    let legend_rect = classic_legend_rect(&grid, true, legend_realms.len(), legend_kinds(&settlements, &wild_sites, &features).len(), has_roads, has_sea);
 
     let (flat_rgb, classic_svg_layers) = compose_scene(
         opt.style,
@@ -4672,6 +4740,7 @@ pub(crate) fn render_classic_world(planet: &Planet, seed: &str, opt: &RenderOpti
         &roads,
         &settlements,
         &wild_sites,
+        &features,
         &deposits,
         &pois,
         &labels,
@@ -4699,6 +4768,7 @@ pub(crate) fn render_classic_world(planet: &Planet, seed: &str, opt: &RenderOpti
         routes: roads.sea_routes,
         settlements,
         wild_sites,
+        features,
         deposits,
         waterfalls,
         pois,
@@ -4773,10 +4843,7 @@ pub(crate) fn render_classic_region(
             proj.project_lat_lon(lat, lon).map(|pr| WildSitePin {
                 id: format!("wild_{}", ws.id),
                 name: ws.name.clone(),
-                kind: match ws.kind {
-                    WildSiteKind::HunterCamp => "camp",
-                    WildSiteKind::Ruins => "ruins",
-                },
+                kind: wild_site_kind(ws.kind),
                 x: pr[0],
                 y: pr[1],
                 lat,
@@ -4784,6 +4851,7 @@ pub(crate) fn render_classic_region(
             })
         })
         .collect();
+    let features = feature_pins(planet, |lat, lon| proj.project_lat_lon(lat, lon), grid.frame[2] * 0.5);
     let deposits: Vec<DepositPin> = reg
         .deposits
         .iter()
@@ -4832,7 +4900,7 @@ pub(crate) fn render_classic_region(
         .collect();
     let has_roads = !roads.roads.is_empty() || !roads.highways.is_empty() || !roads.trails.is_empty() || !roads.wild_trails.is_empty();
     let has_sea = !roads.sea_routes.is_empty();
-    let legend_rect = classic_legend_rect(&grid, false, legend_realms.len(), settlements.len(), has_roads, has_sea);
+    let legend_rect = classic_legend_rect(&grid, false, legend_realms.len(), legend_kinds(&settlements, &wild_sites, &features).len(), has_roads, has_sea);
 
     let (flat_rgb, classic_svg_layers) = compose_scene(
         opt.style,
@@ -4849,6 +4917,7 @@ pub(crate) fn render_classic_region(
         &roads,
         &settlements,
         &wild_sites,
+        &features,
         &deposits,
         &pois,
         &labels,
@@ -4872,6 +4941,7 @@ pub(crate) fn render_classic_region(
         routes: roads.sea_routes,
         settlements,
         wild_sites,
+        features,
         deposits,
         waterfalls,
         pois,

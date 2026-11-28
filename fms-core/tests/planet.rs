@@ -567,11 +567,13 @@ fn hierarchical_resource_settlements_wilderness_and_offshore_routes() {
         }
     }
 
-    // Wild sites (hunter camps / ruins) sit on wild land cells.
+    // Временные поселения стоят на суше, стоянки охотников — в диких землях.
     assert!(!civ.wild_sites.is_empty(), "expected wild sites in unsettled/harsh biomes");
     for ws in &civ.wild_sites {
         assert_eq!(p.hydrology.is_ocean[ws.cell], 0);
-        assert_eq!(civ.is_wild[ws.cell], 1, "wild site {} not on wild cell", ws.name);
+        if ws.kind == fms_core::civilization::WildSiteKind::HunterCamp {
+            assert_eq!(civ.is_wild[ws.cell], 1, "wild site {} not on wild cell", ws.name);
+        }
     }
 
     // Sea routes avoid hugging coast cells along middle segments when open water is available.

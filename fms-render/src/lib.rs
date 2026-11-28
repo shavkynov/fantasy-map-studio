@@ -4,6 +4,7 @@
 
 pub mod assets;
 pub mod classic;
+mod icons;
 pub mod png;
 pub mod proj;
 pub mod svg;
@@ -13,7 +14,7 @@ pub mod tiles;
 pub use assets::AssetPack;
 pub use proj::{RegionProj, WorldProj};
 pub use terrain::{
-    choose_region_window, DepositPin, MapLabel, OverlayModel, OverlayRoute, PoiPin,
+    choose_region_window, DepositPin, FeaturePin, MapLabel, OverlayModel, OverlayRoute, PoiPin,
     RenderOptions, SettlementPin, Style, WaterfallPin, WildSitePin,
 };
 

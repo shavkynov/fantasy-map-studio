@@ -3,6 +3,7 @@
 
 use crate::biomes::{Biome, Biomes};
 use crate::civilization::{Civilization, CultureEthos, Livelihood, SettlementRole, WildSiteKind};
+use crate::features::FeatureKind;
 use crate::geography::Geography;
 use crate::grid::Grid;
 use crate::hydrology::Hydrology;
@@ -241,11 +242,13 @@ pub fn wild_site_name(
     rng: &mut Rng,
     used: &mut HashSet<String>,
 ) -> String {
-    let camp_prefixes = ["Стан", "Зимовье", "Заимка", "Стоянка"];
-    let ruin_prefixes = ["Руины", "Городище", "Курган", "Святилище"];
-    let pool = match kind {
-        WildSiteKind::HunterCamp => &camp_prefixes[..],
-        WildSiteKind::Ruins => &ruin_prefixes[..],
+    let pool: &[&str] = match kind {
+        WildSiteKind::HunterCamp => &["Стан", "Зимовье", "Заимка", "Стоянка"],
+        WildSiteKind::Mine => &["Рудник", "Прииск"],
+        WildSiteKind::Shaft => &["Шахта", "Копи"],
+        WildSiteKind::LoggingCamp => &["Лесосека", "Вырубка", "Делянка"],
+        WildSiteKind::FishingCamp => &["Тоня", "Рыбный стан", "Промысел"],
+        WildSiteKind::Saltworks => &["Солеварня", "Соляной промысел"],
     };
     for _ in 0..24 {
         let stem = build_stem(profile, rng, 2, 2);
@@ -258,6 +261,18 @@ pub fn wild_site_name(
     }
     let stem = generate_proper_name(profile, rng, 2, 3, used);
     format!("{} {}", pool[0], stem)
+}
+
+/// Название руин, аномалии или следа катастрофы.
+pub fn feature_name(kind: FeatureKind, rng: &mut Rng, used: &mut HashSet<String>) -> String {
+    let stem = generate_proper_name(rng.usize(6) as u8, rng, 2, 3, used);
+    match kind {
+        FeatureKind::Ruins => {
+            let pref = pick_str(&["Руины", "Городище", "Курган", "Святилище"], rng);
+            format!("{pref} {stem}")
+        }
+        other => format!("{} {}", other.name(), stem),
+    }
 }
 
 /// Формирует название государства по его культурному укладу и экономике.

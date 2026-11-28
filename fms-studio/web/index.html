@@ -334,9 +334,35 @@
   }
   #modal-backdrop.open { display: flex; }
   .modal-card {
-    width: 390px; max-width: calc(100vw - 32px);
+    width: 520px; max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px); overflow-y: auto;
     padding: 18px 20px;
   }
+  .start-hint { font-size: 12.5px; color: var(--muted); margin: -6px 0 14px; display: none; }
+  #modal-backdrop.start { background: #16120d; }
+  #modal-backdrop.start .start-hint { display: block; }
+  #modal-backdrop.start #btn-modal-close, #modal-backdrop.start #btn-modal-cancel { display: none; }
+  .modal-actions #btn-load-world { margin-right: auto; }
+  .param-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; margin-top: 10px; }
+  .param-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .param-row input[type="range"] { width: 100px; accent-color: var(--accent); }
+  .param-row output { width: 38px; text-align: right; color: var(--muted); }
+  .param-row select {
+    background: #2a241b; color: var(--text); border: 1px solid var(--border-strong);
+    border-radius: 7px; padding: 2px 6px; font: inherit;
+  }
+  .param-title { grid-column: 1 / -1; font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+  .civ-checks { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-bottom: 11px; font-size: 12px; }
+  #legend-panel {
+    position: fixed; right: 14px; bottom: 62px; z-index: 20;
+    width: 300px; max-width: calc(100vw - 28px); display: none;
+    border-radius: 8px; overflow: hidden; box-shadow: 0 8px 30px rgba(0,0,0,0.45);
+  }
+  #legend-panel svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 150px); }
+  /* Легенда на самой карте только в экспорте: на экране показывается отдельной панелью. */
+  #map-stage #layer-legend { visibility: hidden; }
+  .site-icon { cursor: pointer; }
+  .site-icon:hover, .settlement-icon:hover { filter: brightness(1.18) drop-shadow(0 0 2px rgba(224,164,88,0.9)); }
   .modal-head {
     display: flex; align-items: center; justify-content: space-between;
     margin-bottom: 14px;
@@ -423,7 +449,6 @@
   .wp-ring { cursor: pointer; transition: opacity 0.12s ease; }
   .wp-ring:hover { filter: brightness(1.18); }
   .settlement-icon { cursor: pointer; transition: opacity 0.12s ease; }
-  .settlement-icon:hover { filter: brightness(1.18) drop-shadow(0 0 2px rgba(224,164,88,0.9)); }
   .card-actions { display: flex; gap: 6px; margin-top: 10px; }
   .card-actions button { flex: 1; font-size: 11.5px; padding: 6px 8px; }
   .wild-pill {
@@ -440,6 +465,7 @@
   </div>
 </div>
 
+<div id="legend-panel" aria-label="Легенда"></div>
 <div id="loading-banner"><span class="spinner"></span><span id="loading-text">Генерация планеты...</span></div>
 <div id="toast-banner" role="status" aria-live="polite"></div>
 
@@ -504,7 +530,8 @@
         <label class="chk"><input type="checkbox" data-layer="layer-roads" checked />Дороги</label>
         <label class="chk"><input type="checkbox" data-layer="layer-routes" checked />Морские пути</label>
         <label class="chk"><input type="checkbox" data-layer="layer-settlements" checked />Поселения</label>
-        <label class="chk"><input type="checkbox" data-layer="layer-wildsites" checked />Дикие места</label>
+        <label class="chk"><input type="checkbox" data-layer="layer-wildsites" checked />Лагеря и промыслы</label>
+        <label class="chk"><input type="checkbox" data-layer="layer-features" checked />Руины и аномалии</label>
         <label class="chk"><input type="checkbox" data-layer="layer-pois" />Важные места</label>
         <label class="chk"><input type="checkbox" data-layer="layer-deposits" />Месторождения</label>
         <label class="chk"><input type="checkbox" data-layer="layer-currents" />Течения</label>
@@ -516,9 +543,10 @@
     </div>
 
     <div id="pop-export" class="popover right" style="width:210px;">
-      <div class="pop-title">Сохранить карту</div>
+      <div class="pop-title">Сохранить</div>
       <div style="display:flex;flex-direction:column;gap:7px;">
-        <button id="btn-dl-png" class="btn-rect primary-soft">Экспорт PNG</button>
+        <button id="btn-save-world" class="btn-rect primary-soft">Сохранить мир</button>
+        <button id="btn-dl-png" class="btn-rect">Экспорт PNG</button>
         <button id="btn-dl-svg" class="btn-rect">Экспорт SVG</button>
       </div>
     </div>
@@ -566,9 +594,10 @@
 <div id="modal-backdrop">
   <div class="modal-card">
     <div class="modal-head">
-      <h2>Новый мир</h2>
+      <h2 id="modal-title">Новый мир</h2>
       <button id="btn-modal-close" class="icon-btn">✕</button>
     </div>
+    <div class="start-hint">Задайте параметры нового мира или загрузите сохранённый.</div>
     <div class="field">
       <label><span>Сид (Seed)</span></label>
       <div style="display:flex;gap:6px;">
@@ -599,6 +628,36 @@
       </div>
     </div>
 
+    <div class="civ-checks">
+      <span style="color:var(--muted);">Население:</span>
+      <label class="chk"><input type="checkbox" id="inp-civ-realms" checked />Страны</label>
+      <label class="chk"><input type="checkbox" id="inp-civ-cities" checked />Города и лагеря</label>
+      <label class="chk"><input type="checkbox" id="inp-civ-routes" checked />Дороги и пути</label>
+      <label class="param-row">Стран
+        <span><select id="inp-target-realms">
+          <option value="0">авто</option><option value="3">3</option><option value="5">5</option>
+          <option value="8">8</option><option value="12">12</option><option value="18">18</option>
+        </select></span>
+      </label>
+    </div>
+
+    <details class="phys-details">
+      <summary>Природные ресурсы</summary>
+      <div class="param-grid" id="grid-resources"></div>
+    </details>
+
+    <details class="phys-details">
+      <summary>Руины, аномалии и катастрофы</summary>
+      <div class="param-grid">
+        <label class="param-row" style="grid-column:1 / -1;">Древние руины
+          <span style="display:flex;gap:6px;align-items:center;">
+            <input type="range" id="inp-ruins" min="0" max="40" step="1" value="8" /><output id="val-ruins">8</output>
+          </span>
+        </label>
+      </div>
+      <div class="param-grid" id="grid-features"></div>
+    </details>
+
     <details class="phys-details">
       <summary>Физика планеты (земная группа)</summary>
       <div style="margin-top:10px;">
@@ -627,6 +686,8 @@
     </details>
 
     <div class="modal-actions">
+      <button id="btn-load-world" class="subtle">Загрузить мир…</button>
+      <input type="file" id="inp-load-file" accept=".json,application/json" hidden />
       <button id="btn-modal-cancel" class="subtle">Отмена</button>
       <button id="btn-generate" class="primary">Создать мир</button>
     </div>
@@ -639,6 +700,7 @@ const state = {
   tool: 'inspect',      // 'inspect' | 'road' | 'marker'
   style: 'sepia',       // 'sepia' | 'ink' | 'color'
   world: null,
+  gen: null,            // подтверждённые параметры генерации
   region: null,
   civ: {
     realms: false,
@@ -701,16 +763,77 @@ function setLoading(on, text = 'Обновление...') {
   $('loading-banner').classList.toggle('show', on);
 }
 
+// Поля окна «Новый мир»: параметр запроса → элемент формы.
+const FORM_FIELDS = {
+  seed: 'inp-seed', w: 'inp-w', continents: 'inp-continents', activity: 'inp-activity',
+  water_depth: 'inp-water', tilt: 'inp-tilt', solar: 'inp-solar', rotation: 'inp-rot', ruins: 'inp-ruins',
+};
+// Порядок совпадает с ResourceKind, AnomalyKind::ALL и CatastropheKind::ALL.
+const RESOURCE_NAMES = ['Железо', 'Медь и золото', 'Самоцветы', 'Уголь', 'Смолы и янтарь', 'Соль', 'Строевой лес', 'Рыба'];
+const ANOMALY_NAMES = ['Кристальные поля', 'Проклятая пустошь', 'Исполинский лес', 'Вечная стужа', 'Вечная буря', 'Великий водоворот'];
+const CATASTROPHE_NAMES = ['Небесный камень', 'Извержение', 'Затопление земель', 'Великая засуха', 'Великий пожар', 'Моровое поветрие'];
+
+function buildParamForm() {
+  $('grid-resources').innerHTML = RESOURCE_NAMES.map((name, i) => `
+    <label class="param-row">${name}<span style="display:flex;gap:6px;align-items:center;">
+      <input type="range" id="inp-res-${i}" min="0" max="300" step="25" value="100" /><output id="val-res-${i}">100%</output>
+    </span></label>`).join('');
+  const picker = (prefix, names, max) => names.map((name, i) => `
+    <label class="param-row">${name}<select id="${prefix}-${i}">${
+      Array.from({ length: max + 1 }, (_, n) => `<option value="${n}">${n || 'нет'}</option>`).join('')
+    }</select></label>`).join('');
+  $('grid-features').innerHTML =
+    '<div class="param-title">Аномалии (сколько каждого типа)</div>' + picker('inp-anom', ANOMALY_NAMES, 5) +
+    '<div class="param-title">Катастрофы прошлого</div>' + picker('inp-cata', CATASTROPHE_NAMES, 4);
+  RESOURCE_NAMES.forEach((_, i) => {
+    $('inp-res-' + i).addEventListener('input', syncFormLabels);
+  });
+  $('inp-ruins').addEventListener('input', syncFormLabels);
+}
+
+function syncFormLabels() {
+  $('val-activity').textContent = Number($('inp-activity').value).toFixed(2);
+  $('val-water').textContent = Number($('inp-water').value).toFixed(2);
+  $('val-tilt').textContent = Number($('inp-tilt').value).toFixed(1) + '°';
+  $('val-solar').textContent = Number($('inp-solar').value).toFixed(1) + '°C';
+  $('val-rot').textContent = Number($('inp-rot').value).toFixed(2) + '×';
+  $('val-ruins').textContent = $('inp-ruins').value;
+  RESOURCE_NAMES.forEach((_, i) => { $('val-res-' + i).textContent = $('inp-res-' + i).value + '%'; });
+}
+
+const formList = (prefix, names) => names.map((_, i) => $(prefix + '-' + i).value).join(',');
+
+function readForm() {
+  const gen = {};
+  for (const [key, id] of Object.entries(FORM_FIELDS)) gen[key] = $(id).value;
+  gen.seed = gen.seed.trim() || 'e';
+  gen.res = formList('inp-res', RESOURCE_NAMES);
+  gen.anom = formList('inp-anom', ANOMALY_NAMES);
+  gen.cata = formList('inp-cata', CATASTROPHE_NAMES);
+  return gen;
+}
+
+function writeForm(gen) {
+  for (const [key, id] of Object.entries(FORM_FIELDS)) {
+    if (gen[key] !== undefined) $(id).value = gen[key];
+  }
+  const lists = [['res', 'inp-res', RESOURCE_NAMES], ['anom', 'inp-anom', ANOMALY_NAMES], ['cata', 'inp-cata', CATASTROPHE_NAMES]];
+  for (const [key, prefix, names] of lists) {
+    const values = String(gen[key] ?? '').split(',');
+    names.forEach((_, i) => {
+      if (values[i] !== undefined && values[i] !== '') $(prefix + '-' + i).value = values[i];
+    });
+  }
+  $('inp-civ-realms').checked = state.civ.realms;
+  $('inp-civ-cities').checked = state.civ.cities;
+  $('inp-civ-routes').checked = state.civ.routes;
+  $('inp-target-realms').value = String(state.civ.targetRealms);
+  syncFormLabels();
+}
+
 function worldParams() {
   return new URLSearchParams({
-    seed: $('inp-seed').value.trim() || 'e',
-    w: $('inp-w').value,
-    continents: $('inp-continents').value,
-    activity: $('inp-activity').value,
-    water_depth: $('inp-water').value,
-    tilt: $('inp-tilt').value,
-    solar: $('inp-solar').value,
-    rotation: $('inp-rot').value,
+    ...(state.gen || readForm()),
     style: state.style,
     civ_realms: state.civ.realms ? '1' : '0',
     civ_cities: state.civ.cities ? '1' : '0',
@@ -948,11 +1071,17 @@ function keepSymbolSize() {
   const key = f.toFixed(4);
   if (svg.dataset.symbolScale === key) return;
   svg.dataset.symbolScale = key;
-  const pointLayers = ['layer-settlements', 'layer-wildsites', 'layer-pois', 'layer-deposits', 'layer-labels',
+  const pointLayers = ['layer-settlements', 'layer-wildsites', 'layer-features', 'layer-pois', 'layer-deposits', 'layer-labels',
     'layer-waypoint-targets', 'layer-inspect-pin', 'layer-custom-roads'];
-  const lineLayers = ['layer-roads', 'layer-routes', 'layer-borders', 'layer-custom-roads'];
-  for (const id of lineLayers) {
-    svg.querySelectorAll(`#${id} path`).forEach((el) => {
+  svg.querySelectorAll('#layer-roads path.bridge').forEach((el) => {
+    if (el.dataset.t0 === undefined) el.dataset.t0 = '';
+    const { ax, ay } = el.dataset;
+    el.setAttribute('transform', `translate(${ax} ${ay}) scale(${f}) translate(${-ax} ${-ay})`);
+  });
+  const lines = ['#layer-roads path:not(.bridge)', '#layer-routes path', '#layer-borders path', '#layer-custom-roads path',
+    '#layer-features path.zone'];
+  for (const selector of lines) {
+    svg.querySelectorAll(selector).forEach((el) => {
       for (const attr of ['stroke-width', 'stroke-dasharray']) {
         const k = attr === 'stroke-width' ? 'w0' : 'd0';
         if (el.dataset[k] === undefined) el.dataset[k] = el.getAttribute(attr) || '';
@@ -960,11 +1089,6 @@ function keepSymbolSize() {
       }
     });
   }
-  // Подпись города уменьшается вокруг самого города, иначе она отъезжает от значка.
-  const cities = [...svg.querySelectorAll('#layer-settlements [data-name][data-lat]')].map((el) => ({
-    name: el.dataset.name.toUpperCase(),
-    at: worldGeoToSvg(state.world.proj, Number(el.dataset.lat), Number(el.dataset.lon)),
-  }));
   for (const id of pointLayers) {
     const layer = svg.getElementById(id);
     if (!layer) continue;
@@ -977,17 +1101,17 @@ function keepSymbolSize() {
         let anchor = [b.x + b.width / 2, b.y + b.height / 2];
         if (el.dataset.lat !== undefined && state.world) {
           anchor = worldGeoToSvg(state.world.proj, Number(el.dataset.lat), Number(el.dataset.lon));
-        } else if (el.tagName === 'text') {
-          const text = el.textContent.trim().toUpperCase();
-          const dist = (c) => Math.hypot(c.at[0] - anchor[0], c.at[1] - anchor[1]);
-          const city = cities.filter((c) => c.name === text).sort((x, y) => dist(x) - dist(y))[0];
-          if (city && dist(city) < b.width + 20) anchor = city.at;
+        } else if (el.dataset.ax !== undefined) {
+          // Подпись уменьшается вокруг своей точки, иначе отъезжает от значка.
+          anchor = [Number(el.dataset.ax), Number(el.dataset.ay)];
         }
         el.dataset.t0 = el.getAttribute('transform') || '';
         [el.dataset.cx, el.dataset.cy] = anchor;
       }
       const { cx, cy, t0 } = el.dataset;
-      el.setAttribute('transform', `${t0} translate(${cx} ${cy}) scale(${f}) translate(${-cx} ${-cy})`);
+      // Значки при приближении крупнее подписей, иначе их трудно различить.
+      const k = el.matches('.settlement-icon, .site-icon') ? Math.min(1, f * 1.5) : f;
+      el.setAttribute('transform', `${t0} translate(${cx} ${cy}) scale(${k}) translate(${-cx} ${-cy})`);
     }
   }
 }
@@ -1010,6 +1134,7 @@ function applyLayerToggles() {
     if (el) el.style.display = cb.checked ? '' : 'none';
   });
   $('btn-legend-quick').classList.toggle('active', $('chk-legend').checked);
+  updateLegendPanel();
 }
 
 function activeWaypoints() {
@@ -1244,7 +1369,7 @@ function renderCustomOverlays() {
         sel.setAttribute('stroke', '#d99b38');
         sel.setAttribute('stroke-width', (1.9 * us).toFixed(2));
         grp.appendChild(sel);
-      } else if (w.kind !== 'settlement' && w.kind !== 'wild') {
+      } else if (w.kind !== 'settlement' && w.kind !== 'wild' && w.kind !== 'feature') {
         const s = 4.2 * us;
         const mark = document.createElementNS(ns, 'polygon');
         if (w.kind === 'geo') {
@@ -1484,7 +1609,7 @@ async function exportLiveSvg(active, filename) {
 function updateDownloads() {
   const active = activeData();
   if (!active) return;
-  const seed = ($('inp-seed').value.trim() || 'world').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const seed = ((state.gen && state.gen.seed) || 'world').replace(/[^a-zA-Z0-9_-]/g, '_');
   const prefix = 'atlas';
   $('btn-dl-png').onclick = () => { closePopovers(); exportLivePng(active, `${prefix}_${seed}_${state.style}.png`); };
   $('btn-dl-svg').onclick = () => { closePopovers(); exportLiveSvg(active, `${prefix}_${seed}_${state.style}.svg`); };
@@ -1643,7 +1768,7 @@ function openSettlementMapStub(settlement) {
   showToast(`План поселения «${settlement.name}» (${settlement.tier}): градостроительная карта готовится к следующему обновлению`, 3200);
 }
 
-async function renderInspectCard(info) {
+async function renderInspectCard(info, site) {
   if (!info || !info.in_bounds) return;
 
   state.inspectPoint = { lat: info.lat, lon: info.lon };
@@ -1687,9 +1812,15 @@ async function renderInspectCard(info) {
     ['Плодородие', `${Math.round(info.soil_fertility * 100)}%`],
     ...(info.realm_name ? [['Держава', info.realm_name]] : []),
     ...(info.nearest_settlement ? [['Ближ. город', `${info.nearest_settlement} (${Math.round(info.nearest_dist_km)} км)`]] : []),
-    ...(info.nearest_wild_site ? [['Дикая метка', `${info.nearest_wild_site} (${Math.round(info.nearest_wild_dist_km)} км)`]] : []),
+    ...(info.nearest_wild_site ? [['Ближ. лагерь', `${info.nearest_wild_site} (${Math.round(info.nearest_wild_dist_km)} км)`]] : []),
     ...(info.nearest_deposit ? [['Месторожд.', `${info.nearest_deposit} (${Math.round(info.nearest_deposit_dist_km)} км)`]] : []),
   ];
+  if (info.zones) rows.unshift(['Зона', info.zones]);
+  if (site) {
+    $('inspect-title').textContent = site.name;
+    $('inspect-coords').textContent = `${site.sub} · ${Number(site.lat).toFixed(2)}°, ${Number(site.lon).toFixed(2)}°`;
+    rows.unshift(['Описание', site.desc]);
+  }
   $('inspect-kv').innerHTML = rows.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div>`).join('');
 
   const acts = $('inspect-actions');
@@ -1743,6 +1874,17 @@ async function inspectSettlement(idAttr, latAttr, lonAttr) {
   if (!res.ok) return;
   const info = await res.json();
   await renderInspectCard(info);
+}
+
+// Лагерь, руины, аномалия или след катастрофы.
+async function inspectSite(site) {
+  const p = worldParams();
+  p.set('mode', state.mode);
+  p.set('lat', site.lat);
+  p.set('lon', site.lon);
+  const res = await fetch('/api/inspect?' + p.toString());
+  if (!res.ok) return;
+  await renderInspectCard(await res.json(), site);
 }
 
 async function inspectPixel(px, py) {
@@ -1887,10 +2029,143 @@ function togglePopover(id) {
 
 function openWorldModal() {
   closePopovers();
+  if (state.gen) writeForm(state.gen);
+  showModal();
+}
+// Пока мира нет, это стартовое окно: закрыть его нельзя.
+function showModal() {
+  const start = !state.world;
+  $('modal-backdrop').classList.toggle('start', start);
+  $('modal-title').textContent = start ? 'Fantasy Map Studio' : 'Новый мир';
   $('modal-backdrop').classList.add('open');
 }
 function closeWorldModal() {
+  if (state.world) $('modal-backdrop').classList.remove('open');
+}
+
+async function generateFromForm() {
+  resetCivForNewWorld();
+  state.gen = readForm();
+  state.civ.realms = $('inp-civ-realms').checked;
+  state.civ.cities = $('inp-civ-cities').checked;
+  state.civ.routes = $('inp-civ-routes').checked;
+  state.civ.targetRealms = Number($('inp-target-realms').value) || 0;
   $('modal-backdrop').classList.remove('open');
+  if (!(await loadWorld())) {
+    if (!state.world) showModal();
+  }
+}
+
+const SAVE_APP = 'fantasy-map-studio';
+
+function utf8ToBase64(text) {
+  let bin = '';
+  for (const b of new TextEncoder().encode(text)) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+// Мир детерминирован по параметрам, поэтому сохраняются они и пользовательские правки.
+function saveWorld() {
+  if (!state.world) return;
+  const data = {
+    app: SAVE_APP,
+    format: 1,
+    gen: state.gen,
+    civ: state.civ,
+    style: state.style,
+    markers: state.customMarkers,
+    markerSeq: state.markerSeq,
+    roads: state.customRoads,
+  };
+  const safe = state.gen.seed.replace(/[^\p{L}\p{N}_-]+/gu, '_');
+  saveBase64(utf8ToBase64(JSON.stringify(data, null, 1)), 'application/json', `world_${safe}.json`);
+}
+
+// Файл мог прийти откуда угодно: берём только ожидаемые поля нужных типов.
+function parseSave(text) {
+  const data = JSON.parse(text);
+  if (!data || data.app !== SAVE_APP || data.format !== 1 || !data.gen) {
+    throw new Error('это не файл мира Fantasy Map Studio');
+  }
+  const str = (v) => String(v ?? '').slice(0, 120);
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const gen = {};
+  for (const key of [...Object.keys(FORM_FIELDS), 'res', 'anom', 'cata']) {
+    if (data.gen[key] !== undefined) gen[key] = str(data.gen[key]);
+  }
+  const civ = data.civ || {};
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+  return {
+    gen,
+    civ: { realms: !!civ.realms, cities: !!civ.cities, routes: !!civ.routes, targetRealms: num(civ.targetRealms), salt: num(civ.salt) },
+    style: ['sepia', 'ink', 'color'].includes(data.style) ? data.style : 'sepia',
+    markerSeq: num(data.markerSeq),
+    markers: list(data.markers).map((m) => ({
+      id: str(m.id), kind: str(m.kind), subkind: str(m.subkind), name: str(m.name), subtitle: str(m.subtitle),
+      lat: num(m.lat), lon: num(m.lon),
+    })),
+    roads: list(data.roads).filter((r) => Array.isArray(r.geo_pts)).map((r) => ({
+      id: str(r.id), cls: num(r.cls), is_sea: !!r.is_sea, fromName: str(r.fromName), toName: str(r.toName),
+      lengthKm: num(r.lengthKm), maxElevM: num(r.maxElevM),
+      geo_pts: r.geo_pts.filter(Array.isArray).map((p) => p.map(num)),
+    })),
+  };
+}
+
+function markStyle() {
+  for (const id of ['sepia', 'ink', 'color']) {
+    $('btn-style-' + id).classList.toggle('active', id === state.style);
+  }
+}
+
+async function loadSaveText(text) {
+  let save;
+  try {
+    save = parseSave(text);
+  } catch (err) {
+    alert('Не удалось открыть файл: ' + err.message);
+    showToast('Не удалось открыть файл: ' + err.message, 4000);
+    return;
+  }
+  const before = { gen: state.gen, civ: { ...state.civ }, style: state.style };
+  resetCivForNewWorld();
+  state.civ = save.civ;
+  state.style = save.style;
+  markStyle();
+  writeForm(save.gen);
+  state.gen = readForm();
+  $('modal-backdrop').classList.remove('open');
+  if (!(await loadWorld())) {
+    Object.assign(state, before);
+    markStyle();
+    if (!state.world) showModal();
+    return;
+  }
+  state.customMarkers = save.markers;
+  state.customRoads = save.roads;
+  state.markerSeq = save.markerSeq;
+  renderCustomOverlays();
+  showToast('Мир загружен', 2000);
+}
+
+// Легенда карты в отдельной панели, чтобы не уезжала при перемещении.
+function updateLegendPanel() {
+  const panel = $('legend-panel');
+  const layer = $('map-stage').querySelector('#layer-legend');
+  const card = layer && layer.querySelector('rect');
+  panel.replaceChildren();
+  if (!card || !$('chk-legend').checked) {
+    panel.style.display = 'none';
+    return;
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', ['x', 'y', 'width', 'height'].map((a) => card.getAttribute(a)).join(' '));
+  const copy = layer.cloneNode(true);
+  copy.removeAttribute('id');
+  copy.removeAttribute('style');
+  svg.appendChild(copy);
+  panel.appendChild(svg);
+  panel.style.display = 'block';
 }
 
 function resetCivForNewWorld() {
@@ -1898,6 +2173,7 @@ function resetCivForNewWorld() {
   state.civ.cities = false;
   state.civ.routes = false;
   state.civ.salt = 0;
+  state.civ.targetRealms = 0;
   state.customMarkers = [];
   state.customRoads = [];
   state.roadFrom = null;
@@ -1943,15 +2219,25 @@ function wireEvents() {
   $('modal-backdrop').onclick = (e) => { if (e.target === $('modal-backdrop')) closeWorldModal(); };
   $('btn-modal-rand').onclick = () => { $('inp-seed').value = randomSeedName(); };
 
+  // Случайный мир с теми же настройками, что и текущий.
   $('btn-rand-seed').onclick = () => {
-    $('inp-seed').value = randomSeedName();
+    if (!state.gen) return;
+    const civ = { ...state.civ };
     resetCivForNewWorld();
+    state.civ = { ...civ, salt: 0 };
+    state.gen = { ...state.gen, seed: randomSeedName() };
+    writeForm(state.gen);
     loadWorld();
   };
-  $('btn-generate').onclick = () => {
-    closeWorldModal();
-    resetCivForNewWorld();
-    loadWorld();
+  $('btn-generate').onclick = generateFromForm;
+  $('btn-save-world').onclick = () => { closePopovers(); saveWorld(); };
+  $('btn-load-world').onclick = () => $('inp-load-file').click();
+  $('inp-load-file').onchange = async () => {
+    const file = $('inp-load-file').files[0];
+    $('inp-load-file').value = '';
+    if (!file) return;
+    if (file.size > 4_000_000) { showToast('Файл слишком большой', 3000); return; }
+    await loadSaveText(await file.text());
   };
   $('btn-view-world').onclick = () => { zoomAnim = null; fitToViewport(); };
 
@@ -2114,8 +2400,11 @@ function wireEvents() {
         handleMarkerClick(px, py);
       } else {
         const icon = e.target.closest('.settlement-icon');
+        const site = e.target.closest('.site-icon');
         if (icon) {
           inspectSettlement(icon.dataset.id, icon.dataset.lat, icon.dataset.lon);
+        } else if (site) {
+          inspectSite({ ...site.dataset });
         } else {
           inspectPixel(px, py);
         }
@@ -2131,7 +2420,7 @@ function wireEvents() {
   }, { passive: false });
 
   vp.addEventListener('dblclick', (e) => {
-    if (state.tool !== 'inspect' || e.target.closest('.settlement-icon')) return;
+    if (state.tool !== 'inspect' || e.target.closest('.settlement-icon, .site-icon')) return;
     const r = vp.getBoundingClientRect();
     zoomAt(e.clientX - r.left, e.clientY - r.top, 2);
   });
@@ -2139,8 +2428,11 @@ function wireEvents() {
   window.addEventListener('resize', applyTransform);
 }
 
+buildParamForm();
 wireEvents();
-loadWorld();
+syncFormLabels();
+// Генерация не начинается сама: сначала стартовое окно.
+showModal();
 </script>
 </body>
 </html>

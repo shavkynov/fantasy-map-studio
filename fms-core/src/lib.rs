@@ -5,6 +5,7 @@ pub mod civilization;
 pub mod climate;
 pub mod currents;
 pub mod erosion;
+pub mod features;
 pub mod geography;
 pub mod grid;
 pub mod hydrology;

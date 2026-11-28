@@ -28,9 +28,9 @@ API `planet.rs`:
 - `generate(&tectonic::Options)`, `generate_with_options(&PlanetOptions)` — всё сразу.
 - `generate_physical_with_options` — без стран/городов/дорог; `populate_civilization(&base, &CivilizationOptions) -> Planet` — населить клон (путь студии).
 
-`PlanetOptions { tectonic: Options, climate: ClimateParams, erosion: ErosionParams, target_realms }`
+`PlanetOptions { tectonic: Options, climate: ClimateParams, erosion: ErosionParams, target_realms, features: FeatureParams, resources: resources::ResourceParams }`
 
-`Planet { seed, grid, tectonic: World, currents, climate, erosion: ErosionResult, hydrology, biomes, geography, resources, civilization, names: WorldNames }`
+`Planet { seed, grid, tectonic: World, currents, climate, erosion: ErosionResult, hydrology, biomes, geography, resources, civilization, names: WorldNames, features: Vec<WorldFeature> }`
 
 | Файл | Структуры (ключевые поля) | Функции |
 |---|---|---|
@@ -40,7 +40,8 @@ API `planet.rs`:
 | `climate.rs` | `ClimateParams {axial_tilt_deg,solar_offset_c,rotation_rate}`, `Climate {temp_c,temp_jan_c,temp_jul_c,precip_mm,aridity_index,glacier,permafrost,…}` | `compute_with_params` |
 | `erosion.rs` | `ErosionParams`, `ErosionResult {elevation_km,incised_km,alluvium_km,…}` — **итоговый рельеф здесь** | `erode_with_params` |
 | `hydrology.rs` | `Hydrology {is_ocean,is_lake,receiver,discharge_m3s,discharge_jan/jul_m3s,river_order,rivers,waterfalls,…}`, `River {order,cells,smoothed_pts,widths,regime,mouth}`, `Waterfall`, `FlowRegime`, `MouthKind` | `compute` |
-| `biomes.rs` | `Biome` (19), `Bedrock`, `Biomes {biome,bedrock,soil_fertility}` | `classify`, `Biome::name/rgb` |
+| `biomes.rs` | `Biome` (19), `Bedrock`, `Biomes {biome,bedrock,soil_fertility,hazard}` | `classify`, `Biome::name/rgb` |
+| `features.rs` | `FeatureParams {ruins,anomalies[6],catastrophes[6]}`, `WorldFeature {kind,name,cell,radius_km}`, `FeatureKind {Ruins,Anomaly,Catastrophe}`; меняют рельеф, климат, биомы, ресурсы, опасность | `place_and_shape`, `apply_{climate,biomes,resources}`, `place_ruins` |
 | `geography.rs` | `Geography {landmasses,lakes,bays,mountain_ranges,passes,natural_regions,marine_zone,*_id}` | `analyze` |
 | `resources.rs` | `ResourceKind` (8), `Deposit`, `Resources {iron,…,fishery,deposits}` | `compute` |
 | `civilization.rs` | `Civilization {habitability,livelihood,culture_id,realm_id,is_wild,cultures,settlements,wild_sites,realms,trade_routes}`; `Settlement {id,name,cell,role,tier,realm_id,*_score,trade_degree,is_port,river_access}`; `Realm`, `Culture`, `WildSite`, `TradeRoute {cells,segments: Vec<RouteKind>}`; `CivilizationOptions {include_realms,include_cities,include_routes,target_realms,salt}` | `simulate`, `simulate_with_options`, `route_land_road`, `route_sea_lane` |
@@ -56,6 +57,7 @@ API `planet.rs`:
 
 - `lib.rs`: `render_world(planet,seed,style)`, `render_region(planet,reg,reg_opt,seed,style)`, `*_with_options` (`RenderOptions {style,target_width,title}`); `RenderOutput::{to_png_bytes,to_base_png_bytes,write_png,to_svg_standalone,to_svg_with_image_href,write_svg_standalone}`.
 - `classic.rs` — **весь фактический рендер**: `render_classic_world`, `render_classic_region`, `compose_scene` (растр + все SVG-слои), `render_classic_svg` (обёртка), `theme_of(Style) -> ClassicTheme` (палитры), `paint_base_raster`, `place_features` (горы/леса), `trace_river_polylines`/`trace_region_rivers`, `build_world_roads`/`build_region_roads`, `border_lines`, `realm_label_paths`.
+- `icons.rs`: значки поселений, временных стоянок (`WildSiteKind`), руин, аномалий, катастроф — одно описание для растра и SVG.
 - `terrain.rs`: `Style`, `RenderOptions`, `OverlayModel` и пины (`SettlementPin`, `WildSitePin`, `DepositPin`, `PoiPin`, `WaterfallPin`, `MapLabel`, `OverlayRoute`), `choose_region_window`, `trace_ocean_currents`. SVG-слои лежат строкой в `OverlayModel.classic_svg_layers`.
 - `proj.rs` — **проекция Паттерсона**: `patterson_y`, `patterson_phi` (обратная), `find_optimal_seam_lon` (разрез по океану), `WorldProj::{fit,project,inverse}`; регион: `RegionProj::{new,project_cell,project_lat_lon,inverse}`. Дубликат прямой формулы в JS: `pattersonY`, `worldGeoToSvg` в `web/index.html` — менять синхронно.
 - `svg.rs` — тонкий делегат в `classic::render_classic_svg`. `png.rs` — свой кодек PNG + `base64_encode`.
@@ -63,7 +65,7 @@ API `planet.rs`:
 
 Стили (`Style::ALL`): `Sepia` (slug `sepia`, дефолт), `Ink` (`ink`, ч/б), `Color` (`color`). `from_slug` принимает и алиасы.
 
-SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`, `layer-ice`, `layer-rivers`, `layer-roads`, `layer-coast`, `layer-relief`, `layer-forests`, `layer-currents`, `layer-routes`, `layer-borders`, `layer-settlements`, `layer-wildsites`, `layer-pois`, `layer-deposits`, `layer-labels`, `layer-frame`, `layer-legend`.
+SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`, `layer-ice`, `layer-rivers`, `layer-roads`, `layer-coast`, `layer-relief`, `layer-forests`, `layer-currents`, `layer-routes`, `layer-borders`, `layer-settlements`, `layer-wildsites`, `layer-features`, `layer-pois`, `layer-deposits`, `layer-labels`, `layer-frame`, `layer-legend`.
 Порядок в `compose_scene` значим; изменения слоя обычно нужны и в растре (`flat_rgb`), и в SVG.
 
 ## fms-studio (`fms-studio/`)
@@ -88,6 +90,9 @@ SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`
 - `/api/inspect` — карточка; `/api/route_road` — конструктор дорог
 
 Общие параметры мира (`parse_world_opts`): `seed` (деф. `e`), `w` (90..720, деф. 360), `continents` (0..6), `activity`, `water_depth`, `tilt`, `solar`, `rotation`, `civ_realms`, `civ_cities`, `civ_routes`, `target_realms`, `civ_salt`; плюс `style`, `target_w`.
+Особенности: `res` (8 процентов 0..300), `ruins` (0..40), `anom` (6 по 0..5), `cata` (6 по 0..4) — списки через запятую.
+UI не генерирует мир при запуске: стартовое окно (параметры или файл). Сохранение мира — JSON с параметрами, метками и дорогами (`saveWorld`/`parseSave`); параметры берутся из `state.gen`, не из полей формы.
+
 Регион: `reg_lat|lat`, `reg_lon|lon`, `reg_span|span`, `scale` (2..16); `reg_*` имеют приоритет над `lat`/`lon`/`span`.
 
 **Карточка поселения** `/api/inspect?mode=world|region` + `settlement_id` | `lat&lon` | `px&py`.
