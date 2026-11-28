@@ -20,20 +20,17 @@ const PAD: usize = 40;
 const SHORE: f32 = 36.0;
 const LATTICE: i64 = 22;
 
-struct Sampler<'a> {
-    planet: &'a Planet,
+/// Предвычисленные по планете данные, общие для всех тайлов мира.
+pub struct TilePrep {
     noise: Noise,
     shift: f64,
     /// Знаковая «суша/вода» по ячейкам: плавный нулевой уровень даёт берег без ступенек.
     coast: Vec<f32>,
-    octaves: u32,
+    proj: WorldProj,
 }
 
-/// Четыре соседние ячейки сетки и их веса.
-type Corners = [(usize, f64); 4];
-
-impl<'a> Sampler<'a> {
-    fn new(planet: &'a Planet, level: u32) -> Self {
+impl TilePrep {
+    pub fn new(planet: &Planet) -> Self {
         let coast = (0..planet.grid.len())
             .map(|i| {
                 let e = planet.erosion.elevation_km[i];
@@ -45,10 +42,32 @@ impl<'a> Sampler<'a> {
             })
             .collect();
         Self {
-            planet,
             noise: Noise::new(&mut Rng::new(&format!("{}|tiles", planet.seed))),
             shift: plains_shift_km(planet),
             coast,
+            proj: WorldProj::fit(planet, TILE_WORLD_WIDTH),
+        }
+    }
+}
+
+struct Sampler<'a> {
+    planet: &'a Planet,
+    noise: &'a Noise,
+    shift: f64,
+    coast: &'a [f32],
+    octaves: u32,
+}
+
+/// Четыре соседние ячейки сетки и их веса.
+type Corners = [(usize, f64); 4];
+
+impl<'a> Sampler<'a> {
+    fn from_prep(planet: &'a Planet, prep: &'a TilePrep, level: u32) -> Self {
+        Self {
+            planet,
+            noise: &prep.noise,
+            shift: prep.shift,
+            coast: &prep.coast,
             octaves: 3 + level,
         }
     }
@@ -290,13 +309,20 @@ fn shore_distance(mask: &[bool], side: usize) -> Vec<f32> {
     d
 }
 
-/// Рендерит тайл `(level, tx, ty)`: 256×256 px, уровень `level` — `2^level` px на единицу холста.
-pub fn render_tile_png(planet: &Planet, style: Style, level: u32, tx: u32, ty: u32) -> Result<Vec<u8>, String> {
+/// Рендерит тайл `(level, tx, ty)` в RGB-буфер `256×256×3`, переиспользуя `TilePrep`.
+pub fn render_tile_rgb_with_prep(
+    planet: &Planet,
+    prep: &TilePrep,
+    style: Style,
+    level: u32,
+    tx: u32,
+    ty: u32,
+) -> Result<Vec<u8>, String> {
     if level == 0 || level > MAX_TILE_LEVEL {
         return Err(format!("level: 1..={MAX_TILE_LEVEL}"));
     }
     let frame = Frame {
-        proj: WorldProj::fit(planet, TILE_WORLD_WIDTH),
+        proj: prep.proj.clone(),
         px_per_unit: (1u32 << level) as f64,
     };
     let [_, _, fw, fh] = frame.proj.frame;
@@ -304,10 +330,12 @@ pub fn render_tile_png(planet: &Planet, style: Style, level: u32, tx: u32, ty: u
         return Err("тайл вне карты".into());
     }
     let th = theme_of(style);
-    let s = Sampler::new(planet, level);
+    let s = Sampler::from_prep(planet, prep, level);
     let side = TILE_SIZE + 2 * PAD;
     let ox = tx as i64 * TILE_SIZE as i64 - PAD as i64;
     let oy = ty as i64 * TILE_SIZE as i64 - PAD as i64;
+    let slope_hi = if style == Style::Ink { [252.0, 252.0, 252.0] } else { [255.0, 252.0, 242.0] };
+    let sea_ice = if style == Style::Ink { [240.0, 240.0, 240.0] } else { [236.0, 240.0, 242.0] };
 
     let lats: Vec<f64> = (0..side).map(|y| frame.lat((oy + y as i64) as f64 + 0.5)).collect();
     let lons: Vec<f64> = (0..side).map(|x| frame.lon((ox + x as i64) as f64 + 0.5)).collect();
@@ -347,11 +375,11 @@ pub fn render_tile_png(planet: &Planet, style: Style, level: u32, tx: u32, ty: u
                 // Северо-западная светотень по уклону.
                 let (a, b) = (height[if x > 1 && y > 1 { i - 2 * side - 2 } else { i }], height[i]);
                 let slope = if a > 0.0 { ((b - a) * 7.0 * (1u32 << level) as f64 / 4.0).clamp(-1.0, 1.0) } else { 0.0 };
-                col = mix(col, if slope > 0.0 { [255.0, 252.0, 242.0] } else { th.ink }, slope.abs() * 0.22);
+                col = mix(col, if slope > 0.0 { slope_hi } else { th.ink }, slope.abs() * 0.22);
             } else if !lake[i] {
                 let temp = s.field(&planet.climate.temp_c, &c);
                 if temp < -9.5 {
-                    col = mix(col, [236.0, 240.0, 242.0], (-9.5 - temp) / 3.0);
+                    col = mix(col, sea_ice, (-9.5 - temp) / 3.0);
                 }
                 if th.hatch && d > 2.0 && d < 26.0 && gy.rem_euclid(5) == 0 && unit(hash(gx.div_euclid(17), gy, 3), 0) > 0.3 {
                     col = mix(col, th.ink, 0.30 * (1.0 - d / 26.0));
@@ -381,7 +409,26 @@ pub fn render_tile_png(planet: &Planet, style: Style, level: u32, tx: u32, ty: u
             out.extend(cv.rgb[y * side + x].map(|v| v.clamp(0.0, 255.0) as u8));
         }
     }
-    Ok(encode_png_rgb(TILE_SIZE, TILE_SIZE, &out))
+    Ok(out)
+}
+
+/// Рендерит тайл `(level, tx, ty)` в PNG с использованием предвычисленного `TilePrep`.
+pub fn render_tile_png_with_prep(
+    planet: &Planet,
+    prep: &TilePrep,
+    style: Style,
+    level: u32,
+    tx: u32,
+    ty: u32,
+) -> Result<Vec<u8>, String> {
+    let rgb = render_tile_rgb_with_prep(planet, prep, style, level, tx, ty)?;
+    Ok(encode_png_rgb(TILE_SIZE, TILE_SIZE, &rgb))
+}
+
+/// Рендерит тайл `(level, tx, ty)`: 256×256 px, уровень `level` — `2^level` px на единицу холста.
+pub fn render_tile_png(planet: &Planet, style: Style, level: u32, tx: u32, ty: u32) -> Result<Vec<u8>, String> {
+    let prep = TilePrep::new(planet);
+    render_tile_png_with_prep(planet, &prep, style, level, tx, ty)
 }
 
 fn land_color(s: &Sampler, th: &ClassicTheme, c: &Corners, h: f64) -> [f64; 3] {
@@ -530,6 +577,34 @@ fn draw_symbols(cv: &mut Canvas, s: &Sampler, frame: &Frame, th: &ClassicTheme, 
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fms_core::planet::{generate_physical_with_options, PlanetOptions};
+
+    #[test]
+    fn tile_prep_matches_uncached_png_and_ink_is_grayscale() {
+        let mut opt = PlanetOptions::new("tile-test");
+        opt.tectonic.w = 180;
+        let planet = generate_physical_with_options(&opt).expect("planet");
+        let prep = TilePrep::new(&planet);
+
+        let a = render_tile_png(&planet, Style::Ink, 1, 2, 1).expect("png");
+        let b = render_tile_png_with_prep(&planet, &prep, Style::Ink, 1, 2, 1).expect("png with prep");
+        assert_eq!(a, b);
+
+        let rgb = render_tile_rgb_with_prep(&planet, &prep, Style::Ink, 2, 4, 2).expect("rgb");
+        assert_eq!(rgb.len(), TILE_SIZE * TILE_SIZE * 3);
+        for px in rgb.chunks_exact(3) {
+            let (r, g, b) = (px[0] as i16, px[1] as i16, px[2] as i16);
+            assert!(
+                (r - g).abs() <= 1 && (g - b).abs() <= 3 && (r - b).abs() <= 3,
+                "ink tile pixel is not neutral grayscale: {px:?}"
+            );
         }
     }
 }

@@ -476,7 +476,6 @@
     <button id="badge-seed" class="seed-badge" title="Параметры мира">seed: e</button>
     <button id="btn-rand-seed" class="icon-btn" title="Случайный мир">🎲</button>
     <button id="btn-new-world" class="subtle">Новый мир…</button>
-    <button id="btn-view-world" class="subtle">Весь мир</button>
   </div>
 
   <!-- Center Pill: Style + Civilization -->
@@ -587,7 +586,7 @@
   <button id="btn-zoom-out" class="icon-btn" title="Отдалить">−</button>
   <span id="zoom-pct">100%</span>
   <button id="btn-zoom-in" class="icon-btn" title="Приблизить">+</button>
-  <button id="btn-fit" class="icon-btn" title="Вписать карту">⤢</button>
+  <button id="btn-fit" class="icon-btn" title="Весь мир (вписать карту)">⤢</button>
 </div>
 
 <!-- New World Modal -->
@@ -1538,8 +1537,12 @@ async function buildSelfContainedSvgXml(active) {
   const liveSvg = $('map-stage').querySelector('svg');
   if (!liveSvg) return null;
   const clone = liveSvg.cloneNode(true);
+  clone.classList.remove('tiled');
   const tiles = clone.querySelector('#layer-tiles');
   if (tiles) tiles.remove();
+  const rivers = clone.querySelector('#layer-rivers');
+  const roads = clone.querySelector('#layer-roads');
+  if (rivers && roads) rivers.after(roads);
   clone.querySelectorAll('[data-t0]').forEach((el) => el.setAttribute('transform', el.dataset.t0));
   clone.querySelectorAll('[data-w0], [data-d0]').forEach((el) => {
     if (el.dataset.w0) el.setAttribute('stroke-width', el.dataset.w0);
@@ -2123,7 +2126,6 @@ async function loadSaveText(text) {
   try {
     save = parseSave(text);
   } catch (err) {
-    alert('Не удалось открыть файл: ' + err.message);
     showToast('Не удалось открыть файл: ' + err.message, 4000);
     return;
   }
@@ -2239,7 +2241,6 @@ function wireEvents() {
     if (file.size > 4_000_000) { showToast('Файл слишком большой', 3000); return; }
     await loadSaveText(await file.text());
   };
-  $('btn-view-world').onclick = () => { zoomAnim = null; fitToViewport(); };
 
   // Styles
   for (const s of ['sepia', 'ink', 'color']) {

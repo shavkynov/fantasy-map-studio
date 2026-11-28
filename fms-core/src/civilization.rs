@@ -954,8 +954,9 @@ fn resource_and_wild_fields(
                 continue;
             }
 
-            habitability[i] = best as f32 * (1.0 - biomes.hazard[i]);
-            hab_area_km2 += area_row[y] * best;
+            let eff_hab = best * (1.0 - biomes.hazard[i] as f64);
+            habitability[i] = eff_hab as f32;
+            hab_area_km2 += area_row[y] * eff_hab;
 
             livelihood[i] = if (ai < 0.25 && river_irrig > 0.35 && irrig_agr >= 0.20)
                 || (hydrology.is_oasis[i] != 0 && irrig_agr >= 0.14)
