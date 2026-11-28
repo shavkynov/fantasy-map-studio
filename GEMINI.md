@@ -22,13 +22,13 @@
 
 ## fms-core (`fms-core/src/`)
 
-Конвейер (`planet.rs`, `generate_physical_core`): `tectonic` → `currents` + `climate` → `erosion` → повторно `currents` + `climate` → `hydrology` → `biomes` → `geography` → `resources`; затем `civilization` → `toponymy`.
+Конвейер (`planet.rs`, `generate_physical_core`): `tectonic` → `currents` + `climate` → `erosion` → повторно `currents` + `climate` → `hydrology` → `biomes` → `geography` → `resources` → `features::place_ruins` → `catalog::place`; затем `civilization` → `toponymy`.
 
 API `planet.rs`:
 - `generate(&tectonic::Options)`, `generate_with_options(&PlanetOptions)` — всё сразу.
 - `generate_physical_with_options` — без стран/городов/дорог; `populate_civilization(&base, &CivilizationOptions) -> Planet` — населить клон (путь студии).
 
-`PlanetOptions { tectonic: Options, climate: ClimateParams, erosion: ErosionParams, target_realms, features: FeatureParams, resources: resources::ResourceParams }`
+`PlanetOptions { tectonic: Options, climate: ClimateParams, erosion: ErosionParams, target_realms, features: FeatureParams, resources: catalog::ResourceParams }`
 
 `Planet { seed, grid, tectonic: World, currents, climate, erosion: ErosionResult, hydrology, biomes, geography, resources, civilization, names: WorldNames, features: Vec<WorldFeature> }`
 
@@ -41,9 +41,10 @@ API `planet.rs`:
 | `erosion.rs` | `ErosionParams`, `ErosionResult {elevation_km,incised_km,alluvium_km,…}` — **итоговый рельеф здесь** | `erode_with_params` |
 | `hydrology.rs` | `Hydrology {is_ocean,is_lake,receiver,discharge_m3s,discharge_jan/jul_m3s,river_order,rivers,waterfalls,…}`, `River {order,cells,smoothed_pts,widths,regime,mouth}`, `Waterfall`, `FlowRegime`, `MouthKind` | `compute` |
 | `biomes.rs` | `Biome` (19), `Bedrock`, `Biomes {biome,bedrock,soil_fertility,hazard}` | `classify`, `Biome::name/rgb` |
+| `catalog.rs` | `CATALOG: [Item {slug,name,category,abbr,habitat,base,count,gap_km,suit}]` (природные + фэнтези), `Category` (15, цвет), `Site` (условия клетки), `ResourceParams {abundance_pct: Vec<u16>}` (фэнтези по умолчанию 0), `ItemDeposit {item,cell,richness}` | `place` (пригодность ≥ `MIN_SUITABILITY` × шум-провинции), `index_of`, `ResourceParams::{set,base_pct}`. Новый ресурс = одна запись в `CATALOG` (UI и API берут его сами) |
 | `features.rs` | `FeatureParams {ruins,anomalies[6],catastrophes[6]}`, `WorldFeature {kind,name,cell,radius_km}`, `FeatureKind {Ruins,Anomaly,Catastrophe}`; меняют рельеф, климат, биомы, ресурсы, опасность | `place_and_shape`, `apply_{climate,biomes,resources}`, `place_ruins` |
 | `geography.rs` | `Geography {landmasses,lakes,bays,mountain_ranges,passes,natural_regions,marine_zone,*_id}` | `analyze` |
-| `resources.rs` | `ResourceKind` (8), `Deposit`, `Resources {iron,…,fishery,deposits}` | `compute` |
+| `resources.rs` | `ResourceKind` (8), `Deposit`, `Resources {iron,…,fishery,deposits (8 групп, для пригодности земель),items: Vec<ItemDeposit> (залежи на карте, лагеря добычи)}` | `compute` |
 | `civilization.rs` | `Civilization {habitability,livelihood,culture_id,realm_id,is_wild,cultures,settlements,wild_sites,realms,trade_routes}`; `Settlement {id,name,cell,role,tier,realm_id,*_score,trade_degree,is_port,river_access}`; `Realm`, `Culture`, `WildSite`, `TradeRoute {cells,segments: Vec<RouteKind>}`; `CivilizationOptions {include_realms,include_cities,include_routes,target_realms,salt}` | `simulate`, `simulate_with_options`, `route_land_road`, `route_sea_lane` |
 | `toponymy.rs` | `WorldNames` (имена объектов `geography` и рек) | `name_world`, `settlement_name` |
 | `region.rs` | `RegionOptions {center_lat/lon_deg,span_lon/lat_deg,scale 2..=16}`; `Region` — своя сетка + собственные поля рельефа/климата/гидрологии, `rivers`, `passes`, `settlements: Vec<RegionSettlement{global_id,…}>`, `roads: Vec<RegionRoad>`, `deposits` | `generate_region(&Planet,&RegionOptions)`, `route_region_road` |
@@ -87,10 +88,11 @@ SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`
 - `/api/world` (JSON: размеры, `proj`, `suggested_region`, URL-ы, `realms`, `waypoints`), `/api/world/{map.png,overlay.svg,download.png,download.svg}`
 - `/api/region` и те же `/api/region/{…}`
 - `/api/world/project?lat&lon` → `{x,y,in_bounds}`; `/api/world/unproject?px&py` → `{lat,lon,in_bounds}`
-- `/api/inspect` — карточка; `/api/route_road` — конструктор дорог
+- `/api/resources` — категории и ресурсы каталога для формы и фильтра
+- `/api/inspect` — карточка (`nearby_resources` — в радиусе 400 км); `/api/route_road` — конструктор дорог
 
 Общие параметры мира (`parse_world_opts`): `seed` (деф. `e`), `w` (90..720, деф. 360), `continents` (0..6), `activity`, `water_depth`, `tilt`, `solar`, `rotation`, `civ_realms`, `civ_cities`, `civ_routes`, `target_realms`, `civ_salt`; плюс `style`, `target_w`.
-Особенности: `res` (8 процентов 0..300), `ruins` (0..40), `anom` (6 по 0..5), `cata` (6 по 0..4) — списки через запятую.
+Особенности: `res` (`slug:pct,…` — только отличия от обычного, 0..300; 8 чисел по группам — старые сохранения), `ruins` (0..40), `anom` (6 по 0..5), `cata` (6 по 0..4) — списки через запятую.
 UI не генерирует мир при запуске: стартовое окно (параметры или файл). Сохранение мира — JSON с параметрами, метками и дорогами (`saveWorld`/`parseSave`); параметры берутся из `state.gen`, не из полей формы.
 
 Регион: `reg_lat|lat`, `reg_lon|lon`, `reg_span|span`, `scale` (2..16); `reg_*` имеют приоритет над `lat`/`lon`/`span`.
@@ -103,6 +105,8 @@ JS: `inspectSettlement`, `inspectPixel`, `renderInspectCard` (`#inspect-card`).
 Без цели — дорога к ближайшим поселениям (до 4 попыток). Сначала суша, затем морской путь (при `allow_sea`).
 Ответ (`build_road_json`): `{ok,is_sea,placed,from_placed,to_placed,length_km,max_elev_m,target_name,pts,geo_pts}` или `{ok:false,error}`.
 Дороги и метки пользователя живут только в JS (`state.customRoads`, `state.customMarkers`, `handleRoadClick`, `renderCustomOverlays`); класс дороги `roadTier` 1..3 на сервер не передаётся.
+
+Метки залежей: SVG `g.dep` (`data-item`, `data-cat`) в `layer-deposits`, по умолчанию скрыт; фильтр `#res-filter`.
 
 Зум непрерывный, режима региона в UI нет (эндпоинты `/api/region*` остались в API). Крупный план — тайлы `/api/tile.png?level&x&y` (+параметры мира, `style`), `fms-render/src/tiles.rs::render_tile_png`: координаты мирового холста 2200, `2^level` px на единицу, всё считается от мировых координат (без швов). JS: `updateTiles` (слой `#layer-tiles`), `zoomAt`/`flyTo`, `clampView`, `clipToMap`, `keepSymbolSize`; тайлы и масштаб значков не входят в экспорт.
 

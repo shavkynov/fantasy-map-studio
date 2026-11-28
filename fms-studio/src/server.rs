@@ -6,7 +6,8 @@ use fms_core::civilization::{
     WildSiteKind,
 };
 use fms_core::features::{FeatureKind, FeatureParams};
-use fms_core::resources::ResourceParams;
+use fms_core::catalog::{Category, ResourceParams, CATALOG};
+use fms_core::resources::ResourceKind;
 use fms_core::geography::{LandmassKind, MarineZone};
 use fms_core::planet::{self, Planet, PlanetOptions};
 use fms_core::region::{self, route_region_road, Region, RegionOptions};
@@ -334,6 +335,41 @@ impl StudioApp {
         }
     }
 
+    /// `res=iron:200,mana:100` — отличия от обычного обилия.
+    /// Прежний вид (8 чисел по группам из старых сохранений) тоже понимается.
+    fn parse_resources(q: &HashMap<String, String>) -> ResourceParams {
+        let mut params = ResourceParams::default();
+        let Some(list) = q.get("res") else { return params };
+        if list.contains(':') {
+            for (slug, pct) in list.split(',').filter_map(|e| e.split_once(':')) {
+                if let Ok(v) = pct.trim().parse::<u16>() {
+                    params.set(slug.trim(), v.min(300));
+                }
+            }
+        } else {
+            const GROUPS: [ResourceKind; 8] = [
+                ResourceKind::Iron,
+                ResourceKind::CopperGold,
+                ResourceKind::GemsRare,
+                ResourceKind::Coal,
+                ResourceKind::Hydrocarbons,
+                ResourceKind::Salt,
+                ResourceKind::Timber,
+                ResourceKind::Fishery,
+            ];
+            for (kind, text) in GROUPS.into_iter().zip(list.split(',')) {
+                if let Ok(v) = text.trim().parse::<u16>() {
+                    for (item, slot) in CATALOG.iter().zip(params.abundance_pct.iter_mut()) {
+                        if item.base == Some(kind) {
+                            *slot = v.min(300);
+                        }
+                    }
+                }
+            }
+        }
+        params
+    }
+
     fn parse_world_opts(q: &HashMap<String, String>) -> (WorldKey, PlanetOptions) {
         let seed = q
             .get("seed")
@@ -390,8 +426,7 @@ impl StudioApp {
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
 
-        let mut resources = ResourceParams::default();
-        Self::parse_list(q, "res", &mut resources.abundance_pct, 300);
+        let resources = Self::parse_resources(q);
         let mut features = FeatureParams::default();
         if let Some(v) = q.get("ruins").and_then(|s| s.parse::<u8>().ok()) {
             features.ruins = v.min(40);
@@ -437,7 +472,15 @@ impl StudioApp {
         let p = &k.phys;
         let c = &k.civ;
         let join = |v: Vec<String>| v.join(",");
-        let res = join(p.resources.abundance_pct.iter().map(|v| v.to_string()).collect());
+        let defaults = ResourceParams::default();
+        let res = join(
+            CATALOG
+                .iter()
+                .zip(p.resources.abundance_pct.iter().zip(&defaults.abundance_pct))
+                .filter(|(_, (v, d))| v != d)
+                .map(|(item, (v, _))| format!("{}:{v}", item.slug))
+                .collect(),
+        );
         let anom = join(p.features.anomalies.iter().map(|v| v.to_string()).collect());
         let cata = join(p.features.catastrophes.iter().map(|v| v.to_string()).collect());
         format!(
@@ -624,6 +667,7 @@ impl StudioApp {
                 disposition: None,
                 body: Vec::new(),
             },
+            "/api/resources" => StudioResponse::json(build_resources_json()),
             "/api/world" => match self.get_or_render_world(q) {
                 Ok((wkey, planet, cached, qs)) => StudioResponse::json(build_world_json(&wkey, &planet, &cached, &qs)),
                 Err(e) => StudioResponse::err(400, &e),
@@ -1482,10 +1526,15 @@ fn collect_world_waypoints(planet: &Planet, wp: &WorldProj) -> Vec<WaypointDto> 
     for (idx, wf) in wfs.into_iter().take(10) {
         try_push(format!("lm_wf_{idx}"), "landmark", "waterfall", format!("Водопад ({:.0} м)", wf.drop_m), "важное место".into(), wf.cell);
     }
-    let mut deps: Vec<(usize, &fms_core::resources::Deposit)> = planet.resources.deposits.iter().enumerate().collect();
-    deps.sort_by(|a, b| b.1.richness.total_cmp(&a.1.richness));
-    for (idx, dep) in deps.into_iter().take(10) {
-        try_push(format!("lm_dep_{idx}"), "landmark", "deposit", dep.kind.name().to_string(), format!("месторождение {:.0}%", dep.richness * 100.0), dep.cell);
+    // Лучшая залежь каждого из «громких» ресурсов.
+    let mut shown = std::collections::HashSet::new();
+    for (idx, dep) in planet.resources.items.iter().enumerate() {
+        let item = &CATALOG[dep.item as usize];
+        let notable = item.category.is_fantasy()
+            || matches!(item.category, Category::Precious | Category::Gems | Category::Ferrous | Category::Fuel);
+        if shown.len() < 14 && notable && shown.insert(dep.item) {
+            try_push(format!("lm_dep_{idx}"), "landmark", "deposit", item.name.to_string(), format!("месторождение {:.0}%", dep.richness * 100.0), dep.cell);
+        }
     }
     for (o_idx, cell) in planet.hydrology.is_oasis.iter().enumerate().filter_map(|(i, &v)| (v != 0).then_some(i)).take(6).enumerate() {
         try_push(format!("lm_oasis_{o_idx}"), "landmark", "oasis", format!("Оазис #{}", o_idx + 1), "важное место".into(), cell);
@@ -1564,9 +1613,6 @@ fn collect_region_waypoints(planet: &Planet, reg: &Region, rp: &RegionProj) -> V
     for (idx, wf) in reg.waterfalls.iter().take(10).enumerate() {
         try_push(format!("rlm_wf_{idx}"), "landmark", "waterfall", format!("Водопад ({:.0} м)", wf.drop_m), "важное место".into(), wf.cell);
     }
-    for (idx, dep) in reg.deposits.iter().take(10).enumerate() {
-        try_push(format!("rlm_dep_{idx}"), "landmark", "deposit", dep.kind.name().to_string(), format!("месторождение {:.0}%", dep.richness * 100.0), dep.cell);
-    }
     for (idx, rg) in planet.geography.mountain_ranges.iter().enumerate() {
         let (rx, ry) = planet.grid.xy(rg.peak_cell);
         let (la, lo) = (planet.grid.lat_deg(ry), planet.grid.lon_deg(rx));
@@ -1631,7 +1677,7 @@ fn build_world_json(wkey: &WorldKey, planet: &Planet, cached: &CachedRender, qs:
         planet.hydrology.waterfalls.len(),
         cached.settlements_count,
         planet.civilization.realms.len(),
-        planet.resources.deposits.len(),
+        planet.resources.items.len(),
         wp.px_per_unit * std::f64::consts::PI / 180.0,
         wp.center_lon_deg,
         wp.px_per_unit,
@@ -1752,6 +1798,38 @@ fn settlement_role_name(r: SettlementRole) -> &'static str {
         SettlementRole::MiningTown => "рудный город",
         SettlementRole::MarketTown => "торговый город",
     }
+}
+
+/// Радиус, в котором ресурсы перечисляются в карточке точки.
+const NEARBY_KM: f64 = 400.0;
+
+/// Каталог ресурсов для формы генерации и фильтра на карте.
+fn build_resources_json() -> String {
+    let defaults = ResourceParams::default();
+    let mut out = String::from("{\"categories\":[");
+    for (c, cat) in Category::ALL.into_iter().enumerate() {
+        if c > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{{\"id\":\"{}\",\"fantasy\":{},\"color\":\"{}\",\"name\":", cat.slug(), cat.is_fantasy(), cat.color());
+        push_json_str(&mut out, cat.name());
+        out.push_str(",\"items\":[");
+        let items = CATALOG.iter().zip(&defaults.abundance_pct).filter(|(i, _)| i.category == cat);
+        for (n, (item, pct)) in items.enumerate() {
+            if n > 0 {
+                out.push(',');
+            }
+            let base = item.base.map_or(-1, |b| b as i32);
+            let _ = write!(out, "{{\"id\":\"{}\",\"default\":{pct},\"base\":{base},\"name\":", item.slug);
+            push_json_str(&mut out, item.name);
+            out.push_str(",\"hint\":");
+            push_json_str(&mut out, item.habitat);
+            out.push('}');
+        }
+        out.push_str("]}");
+    }
+    out.push_str("]}");
+    out
 }
 
 fn build_inspect_json(
@@ -1964,29 +2042,28 @@ fn build_inspect_json(
     let mut nearest_dep_name = String::new();
     let mut nearest_dep_dist = f64::INFINITY;
     let mut nearest_dep_rich = 0.0f32;
-    if let Some((reg, _, rx, ry, _)) = reg_sample {
-        for dep in &reg.deposits {
-            let ddx = (dep.x as f64 - rx as f64) * reg.dx_km_row[ry];
-            let ddy = (dep.y as f64 - ry as f64) * reg.dy_km;
-            let d = ddx.hypot(ddy);
-            if d < nearest_dep_dist {
-                nearest_dep_dist = d;
-                nearest_dep_name = dep.kind.name().to_string();
-                nearest_dep_rich = dep.richness;
-            }
+    let mut nearby: Vec<(f64, u16)> = Vec::new();
+    for dep in &planet.resources.items {
+        let (dx, dy) = planet.grid.xy(dep.cell);
+        let d = planet.grid.spherical_dist_km(u_pt, planet.grid.unit_vec(dx, dy));
+        if d < nearest_dep_dist {
+            nearest_dep_dist = d;
+            nearest_dep_name = CATALOG[dep.item as usize].name.to_string();
+            nearest_dep_rich = dep.richness;
+        }
+        if d <= NEARBY_KM {
+            nearby.push((d, dep.item));
         }
     }
-    if nearest_dep_name.is_empty() {
-        for dep in &planet.resources.deposits {
-            let (dx, dy) = planet.grid.xy(dep.cell);
-            let d = planet.grid.spherical_dist_km(u_pt, planet.grid.unit_vec(dx, dy));
-            if d < nearest_dep_dist {
-                nearest_dep_dist = d;
-                nearest_dep_name = dep.kind.name().to_string();
-                nearest_dep_rich = dep.richness;
-            }
-        }
-    }
+    nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut seen_items = std::collections::HashSet::new();
+    nearby.retain(|&(_, item)| seen_items.insert(item));
+    let nearby = nearby
+        .iter()
+        .take(12)
+        .map(|&(d, item)| format!("{} ({:.0} км)", CATALOG[item as usize].name, d))
+        .collect::<Vec<_>>()
+        .join(", ");
     if !nearest_dep_dist.is_finite() {
         nearest_dep_dist = 0.0;
     }
@@ -2064,6 +2141,8 @@ fn build_inspect_json(
         .collect();
     out.push_str(",\"zones\":");
     push_json_str(&mut out, &zones.join(", "));
+    out.push_str(",\"nearby_resources\":");
+    push_json_str(&mut out, &nearby);
     out.push_str(",\"nearest_wild_site\":");
     push_json_str(&mut out, &nearest_wild);
     out.push_str(",\"biome\":");

@@ -1,6 +1,7 @@
 //! Расчётное ядро Fantasy Map Studio: сферическая тектоника, эрозия, течения, климат, гидрология,
 //! геоморфология объектов, биомы, ресурсы и расселение цивилизаций.
 pub mod biomes;
+pub mod catalog;
 pub mod civilization;
 pub mod climate;
 pub mod currents;

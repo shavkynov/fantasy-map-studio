@@ -1,6 +1,7 @@
 //! Закономерное распределение природных ресурсов по тектонике, литологии, эрозии, климату и океану:
 //! железные и цветные руды, самоцветы, уголь, углеводороды, соль, строевой лес и рыбные промыслы.
 
+use crate::catalog::{ItemDeposit, ResourceParams};
 use crate::biomes::{Bedrock, Biome, Biomes};
 use crate::climate::Climate;
 use crate::erosion::ErosionResult;
@@ -45,18 +46,6 @@ pub struct Deposit {
     pub richness: f32,
 }
 
-/// Обилие ресурсов, множители в процентах по `ResourceKind` (`100` — как в природе).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ResourceParams {
-    pub abundance_pct: [u16; 8],
-}
-
-impl Default for ResourceParams {
-    fn default() -> Self {
-        Self { abundance_pct: [100; 8] }
-    }
-}
-
 /// Поля природных ресурсов планеты (`0..1`) и выделенные месторождения.
 #[derive(Clone, Debug)]
 pub struct Resources {
@@ -69,6 +58,8 @@ pub struct Resources {
     pub timber: Vec<f32>,
     pub fishery: Vec<f32>,
     pub deposits: Vec<Deposit>,
+    /// Залежи конкретных ресурсов каталога (заполняет конвейер планеты).
+    pub items: Vec<ItemDeposit>,
 }
 
 /// Вычисляет распределение ресурсов и месторождений из геологии, климата, воды и биомов.
@@ -310,7 +301,18 @@ pub fn compute_with_adjust(
             &mut timber,
             &mut fishery,
         ];
-        for (field, &pct) in fields.iter_mut().zip(&params.abundance_pct) {
+        const KINDS: [ResourceKind; 8] = [
+            ResourceKind::Iron,
+            ResourceKind::CopperGold,
+            ResourceKind::GemsRare,
+            ResourceKind::Coal,
+            ResourceKind::Hydrocarbons,
+            ResourceKind::Salt,
+            ResourceKind::Timber,
+            ResourceKind::Fishery,
+        ];
+        for (field, kind) in fields.iter_mut().zip(KINDS) {
+            let pct = params.base_pct(kind);
             if pct != 100 {
                 let k = pct as f32 / 100.0;
                 field.iter_mut().for_each(|v| *v = (*v * k).clamp(0.0, 1.0));
@@ -394,5 +396,6 @@ pub fn compute_with_adjust(
         timber,
         fishery,
         deposits,
+        items: Vec::new(),
     }
 }

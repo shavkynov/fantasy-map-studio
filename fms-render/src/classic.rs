@@ -11,6 +11,7 @@ use crate::terrain::{
     RenderOptions, SampledGrid, SettlementPin, Style, WaterfallPin, WildSitePin,
 };
 use crate::RenderOutput;
+use fms_core::catalog::{Category, CATALOG};
 use fms_core::biomes::Biome;
 use crate::icons;
 use fms_core::features::FeatureKind;
@@ -19,7 +20,6 @@ use fms_core::geography::LandmassKind;
 use fms_core::hydrology::River;
 use fms_core::planet::Planet;
 use fms_core::region::Region;
-use fms_core::resources::ResourceKind;
 use fms_core::rng::Rng;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f64::consts::{PI, TAU};
@@ -3312,19 +3312,6 @@ fn settlement_subtitle_label(role: SettlementRole, tier: SettlementTier) -> Stri
     format!("{tier_s}{role_s}")
 }
 
-fn deposit_meta(kind: ResourceKind) -> (&'static str, &'static str) {
-    match kind {
-        ResourceKind::Iron => ("iron", kind.name()),
-        ResourceKind::CopperGold => ("copper", kind.name()),
-        ResourceKind::GemsRare => ("gems", kind.name()),
-        ResourceKind::Coal => ("coal", kind.name()),
-        ResourceKind::Hydrocarbons => ("oil", kind.name()),
-        ResourceKind::Salt => ("salt", kind.name()),
-        ResourceKind::Timber => ("timber", kind.name()),
-        ResourceKind::Fishery => ("fish", kind.name()),
-    }
-}
-
 // ---------- Композитинг растра + генерация SVG слоёв из единой модели ----------
 
 #[derive(Clone, Copy)]
@@ -3353,6 +3340,40 @@ fn text_box(text: &str, cx: f64, cy: f64, fs: f64, align: u8, pad: f64) -> Rect 
         _ => cx - w * 0.5,
     };
     Rect { x, y: cy - h * 0.5, w, h }
+}
+
+/// Метка залежи: кружок (у волшебных ресурсов — ромб) цвета группы с коротким обозначением.
+fn deposit_marker(svg: &mut String, d: &DepositPin, k: f64, ink: &str) {
+    let item = &CATALOG[d.item as usize];
+    let cat = item.category;
+    let (x, y, r) = (d.x, d.y, 5.6 * k);
+    let fill = cat.color();
+    let text = if matches!(cat, Category::Chemical | Category::Precious | Category::Crops) { "#211c15" } else { "#ffffff" };
+    let shape = if cat.is_fantasy() {
+        let q = r * 1.3;
+        format!(
+            r#"<path d="M{x:.1} {:.1}L{:.1} {y:.1}L{x:.1} {:.1}L{:.1} {y:.1}Z" fill="{fill}" stroke="{ink}" stroke-width="{:.2}"/>"#,
+            y - q, x + q, y + q, x - q, 0.9 * k
+        )
+    } else {
+        format!(r#"<circle cx="{x:.1}" cy="{y:.1}" r="{r:.2}" fill="{fill}" stroke="{ink}" stroke-width="{:.2}"/>"#, 0.9 * k)
+    };
+    let size = if item.abbr.chars().count() > 2 { 3.7 } else { 5.2 } * k;
+    let rich = d.richness * 100.0;
+    let _ = writeln!(
+        svg,
+        r#"  <g class="dep" data-item="{}" data-cat="{}" data-name="{}" data-sub="{} · богатство {rich:.0}%" data-desc="{}" data-lat="{:.4}" data-lon="{:.4}">{shape}<text x="{x:.1}" y="{:.1}" font-size="{size:.2}" fill="{text}">{}</text><title>{} ({rich:.0}%)</title></g>"#,
+        item.slug,
+        cat.slug(),
+        xml_escape(item.name),
+        xml_escape(cat.name()),
+        xml_escape(item.habitat),
+        d.lat,
+        d.lon,
+        y + size * 0.36,
+        item.abbr,
+        xml_escape(item.name),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4242,19 +4263,10 @@ fn compose_scene(
     }
     let _ = writeln!(svg, "</g>");
 
-    // 10c. Месторождения ресурсов
-    let _ = writeln!(svg, r#"<g id="layer-deposits" clip-path="url(#fmsFrameClip)">"#);
+    // 10c. Месторождения ресурсов (скрыты, пока слой не включат)
+    let _ = writeln!(svg, r#"<g id="layer-deposits" clip-path="url(#fmsFrameClip)" style="display:none" font-family="Arial, sans-serif" text-anchor="middle" font-weight="bold">"#);
     for d in deposits {
-        let col = match d.kind {
-            "iron" => "#7b8a98",
-            "copper" => "#d69c38",
-            "gems" => "#3db59b",
-            "coal" => "#35312e",
-            "oil" => "#8c4e1c",
-            "salt" => "#f2ede2",
-            _ => "#c4964b",
-        };
-        let _ = writeln!(svg, r#"  <circle cx="{:.1}" cy="{:.1}" r="{:.2}" fill="{col}" stroke="{}" stroke-width="{:.2}"><title>{} ({:.0}%)</title></circle>"#, d.x, d.y, 3.6 * k, th.ink_hex, 1.0 * k, xml_escape(d.label), d.richness * 100.0);
+        deposit_marker(&mut svg, d, k, th.ink_hex);
     }
     let _ = writeln!(svg, "</g>");
 
@@ -4664,13 +4676,13 @@ pub(crate) fn render_classic_world(planet: &Planet, seed: &str, opt: &RenderOpti
     let features = feature_pins(planet, |lat, lon| Some(proj.project(lat, lon)), grid.frame[2] * 0.5);
     let deposits: Vec<DepositPin> = planet
         .resources
-        .deposits
+        .items
         .iter()
         .map(|d| {
             let (dx, dy) = planet.grid.xy(d.cell);
-            let pr = proj.project(planet.grid.lat_deg(dy), planet.grid.lon_deg(dx));
-            let (kind, label) = deposit_meta(d.kind);
-            DepositPin { x: pr[0], y: pr[1], kind, label, richness: d.richness }
+            let (lat, lon) = (planet.grid.lat_deg(dy), planet.grid.lon_deg(dx));
+            let pr = proj.project(lat, lon);
+            DepositPin { x: pr[0], y: pr[1], lat, lon, item: d.item, richness: d.richness }
         })
         .collect();
     let waterfalls: Vec<WaterfallPin> = planet
@@ -4852,13 +4864,15 @@ pub(crate) fn render_classic_region(
         })
         .collect();
     let features = feature_pins(planet, |lat, lon| proj.project_lat_lon(lat, lon), grid.frame[2] * 0.5);
-    let deposits: Vec<DepositPin> = reg
-        .deposits
+    let deposits: Vec<DepositPin> = planet
+        .resources
+        .items
         .iter()
-        .map(|d| {
-            let pr = proj.project_cell(d.x as f64 + 0.5, d.y as f64 + 0.5);
-            let (kind, label) = deposit_meta(d.kind);
-            DepositPin { x: pr[0], y: pr[1], kind, label, richness: d.richness }
+        .filter_map(|d| {
+            let (dx, dy) = planet.grid.xy(d.cell);
+            let (lat, lon) = (planet.grid.lat_deg(dy), planet.grid.lon_deg(dx));
+            let pr = proj.project_lat_lon(lat, lon)?;
+            Some(DepositPin { x: pr[0], y: pr[1], lat, lon, item: d.item, richness: d.richness })
         })
         .collect();
     let waterfalls: Vec<WaterfallPin> = reg

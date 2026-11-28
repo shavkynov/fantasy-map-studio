@@ -116,13 +116,21 @@ pub struct FeaturePin {
     pub zone: Vec<Vec<[f64; 2]>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DepositPin {
     pub x: f64,
     pub y: f64,
-    pub kind: &'static str,
-    pub label: &'static str,
+    pub lat: f64,
+    pub lon: f64,
+    /// Номер ресурса в `fms_core::catalog::CATALOG`.
+    pub item: u16,
     pub richness: f32,
+}
+
+impl std::fmt::Debug for DepositPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DepositPin({} {:.0},{:.0})", self.item, self.x, self.y)
+    }
 }
 
 #[derive(Clone, Debug)]

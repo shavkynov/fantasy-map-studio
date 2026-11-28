@@ -361,7 +361,23 @@
   #legend-panel svg { display: block; width: 100%; height: auto; max-height: calc(100vh - 150px); }
   /* Легенда на самой карте только в экспорте: на экране показывается отдельной панелью. */
   #map-stage #layer-legend { visibility: hidden; }
-  .site-icon { cursor: pointer; }
+  .site-icon, .dep { cursor: pointer; }
+  .dep:hover { filter: brightness(1.18); }
+  details.res-cat { margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+  details.res-cat > summary { cursor: pointer; font-size: 12.5px; display: flex; align-items: center; gap: 8px; }
+  details.res-cat > summary .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  details.res-cat > summary output { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+  .res-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 5px 0; border-top: 1px solid var(--border); font-size: 12px;
+  }
+  .res-row small { display: block; color: var(--muted); font-size: 11px; line-height: 1.3; }
+  .res-row select, #res-filter {
+    background: #1d1b19; color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 3px 6px; font: inherit; font-size: 12px; flex: none;
+  }
+  .res-row.all { margin-top: 6px; color: var(--muted); }
+  #res-filter { width: 100%; margin-top: 10px; padding: 5px 7px; }
   .site-icon:hover, .settlement-icon:hover { filter: brightness(1.18) drop-shadow(0 0 2px rgba(224,164,88,0.9)); }
   .modal-head {
     display: flex; align-items: center; justify-content: space-between;
@@ -540,6 +556,9 @@
         <label class="chk"><input type="checkbox" data-layer="layer-legend" id="chk-legend" />Легенда</label>
         <label class="chk"><input type="checkbox" data-layer="layer-custom-roads" checked />Свои дороги</label>
       </div>
+      <select id="res-filter" title="Какие месторождения показать на карте">
+        <option value="">Месторождения: все ресурсы</option>
+      </select>
     </div>
 
     <div id="pop-export" class="popover right" style="width:210px;">
@@ -643,7 +662,12 @@
 
     <details class="phys-details">
       <summary>Природные ресурсы</summary>
-      <div class="param-grid" id="grid-resources"></div>
+      <div id="res-natural"></div>
+    </details>
+
+    <details class="phys-details">
+      <summary>Фэнтези ресурсы <span id="res-fantasy-note">(выключены)</span></summary>
+      <div id="res-fantasy"></div>
     </details>
 
     <details class="phys-details">
@@ -768,16 +792,87 @@ const FORM_FIELDS = {
   seed: 'inp-seed', w: 'inp-w', continents: 'inp-continents', activity: 'inp-activity',
   water_depth: 'inp-water', tilt: 'inp-tilt', solar: 'inp-solar', rotation: 'inp-rot', ruins: 'inp-ruins',
 };
-// Порядок совпадает с ResourceKind, AnomalyKind::ALL и CatastropheKind::ALL.
-const RESOURCE_NAMES = ['Железо', 'Медь и золото', 'Самоцветы', 'Уголь', 'Смолы и янтарь', 'Соль', 'Строевой лес', 'Рыба'];
+// Порядок совпадает с AnomalyKind::ALL и CatastropheKind::ALL.
 const ANOMALY_NAMES = ['Кристальные поля', 'Проклятая пустошь', 'Исполинский лес', 'Вечная стужа', 'Вечная буря', 'Великий водоворот'];
 const CATASTROPHE_NAMES = ['Небесный камень', 'Извержение', 'Затопление земель', 'Великая засуха', 'Великий пожар', 'Моровое поветрие'];
 
+// Каталог ресурсов приходит с сервера, чтобы не дублировать его здесь.
+let resourceCatalog = [];
+let catalogReady = null;
+const RES_LEVELS = [[0, 'нет'], [50, 'мало'], [100, 'обычно'], [200, 'много'], [300, 'изобилие']];
+const resOptions = () => RES_LEVELS.map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
+const resSelects = (root = document) => [...root.querySelectorAll('select[data-res]')];
+
+function setResValue(select, pct) {
+  const value = String(Math.max(0, Math.min(300, Math.round(Number(pct) || 0))));
+  if (![...select.options].some((o) => o.value === value)) select.add(new Option(value + '%', value));
+  select.value = value;
+}
+
+async function loadResourceCatalog() {
+  $('btn-generate').disabled = $('btn-load-world').disabled = true;
+  const res = await fetch('/api/resources');
+  if (!res.ok) throw new Error('каталог ресурсов недоступен');
+  resourceCatalog = (await res.json()).categories;
+  const group = (c) => `
+    <details class="res-cat" data-cat="${c.id}">
+      <summary><span class="dot" style="background:${c.color}"></span>${escapeHtml(c.name)}<output></output></summary>
+      <label class="res-row all">Вся группа сразу
+        <select data-all="${c.id}"><option value="">—</option>${resOptions()}</select></label>
+      ${c.items.map((it) => `
+        <label class="res-row"><span>${escapeHtml(it.name)}<small>${escapeHtml(it.hint)}</small></span>
+          <select data-res="${it.id}" data-def="${it.default}" data-base="${it.base}">${resOptions()}</select></label>`).join('')}
+    </details>`;
+  $('res-natural').innerHTML = resourceCatalog.filter((c) => !c.fantasy).map(group).join('');
+  $('res-fantasy').innerHTML = resourceCatalog.filter((c) => c.fantasy).map(group).join('');
+  resSelects().forEach((el) => {
+    setResValue(el, el.dataset.def);
+    el.addEventListener('change', syncResourceLabels);
+  });
+  document.querySelectorAll('select[data-all]').forEach((el) => {
+    el.addEventListener('change', () => {
+      if (el.value !== '') resSelects(el.closest('.res-cat')).forEach((s) => setResValue(s, el.value));
+      el.value = '';
+      syncResourceLabels();
+    });
+  });
+  syncResourceLabels();
+  $('btn-generate').disabled = $('btn-load-world').disabled = false;
+}
+
+function syncResourceLabels() {
+  document.querySelectorAll('details.res-cat').forEach((cat) => {
+    const all = resSelects(cat);
+    cat.querySelector('summary output').textContent = `${all.filter((s) => s.value !== '0').length} из ${all.length}`;
+  });
+  const fantasy = resSelects($('res-fantasy')).filter((s) => s.value !== '0').length;
+  $('res-fantasy-note').textContent = fantasy ? `(включено: ${fantasy})` : '(выключены)';
+}
+
+// Только отличия от обычного обилия: `iron:200,mana:100`.
+const readResources = () => resSelects().filter((s) => s.value !== s.dataset.def)
+  .map((s) => `${s.dataset.res}:${s.value}`).join(',');
+
+function writeResources(text) {
+  const raw = String(text ?? '');
+  resSelects().forEach((s) => setResValue(s, s.dataset.def));
+  if (raw.includes(':')) {
+    const wanted = new Map(raw.split(',').map((e) => e.split(':')));
+    resSelects().forEach((s) => {
+      if (wanted.has(s.dataset.res)) setResValue(s, wanted.get(s.dataset.res));
+    });
+  } else if (raw) {
+    // Старые сохранения: восемь чисел по группам.
+    const values = raw.split(',');
+    resSelects().forEach((s) => {
+      const v = values[Number(s.dataset.base)];
+      if (v !== undefined && v !== '') setResValue(s, v);
+    });
+  }
+  syncResourceLabels();
+}
+
 function buildParamForm() {
-  $('grid-resources').innerHTML = RESOURCE_NAMES.map((name, i) => `
-    <label class="param-row">${name}<span style="display:flex;gap:6px;align-items:center;">
-      <input type="range" id="inp-res-${i}" min="0" max="300" step="25" value="100" /><output id="val-res-${i}">100%</output>
-    </span></label>`).join('');
   const picker = (prefix, names, max) => names.map((name, i) => `
     <label class="param-row">${name}<select id="${prefix}-${i}">${
       Array.from({ length: max + 1 }, (_, n) => `<option value="${n}">${n || 'нет'}</option>`).join('')
@@ -785,9 +880,6 @@ function buildParamForm() {
   $('grid-features').innerHTML =
     '<div class="param-title">Аномалии (сколько каждого типа)</div>' + picker('inp-anom', ANOMALY_NAMES, 5) +
     '<div class="param-title">Катастрофы прошлого</div>' + picker('inp-cata', CATASTROPHE_NAMES, 4);
-  RESOURCE_NAMES.forEach((_, i) => {
-    $('inp-res-' + i).addEventListener('input', syncFormLabels);
-  });
   $('inp-ruins').addEventListener('input', syncFormLabels);
 }
 
@@ -798,7 +890,6 @@ function syncFormLabels() {
   $('val-solar').textContent = Number($('inp-solar').value).toFixed(1) + '°C';
   $('val-rot').textContent = Number($('inp-rot').value).toFixed(2) + '×';
   $('val-ruins').textContent = $('inp-ruins').value;
-  RESOURCE_NAMES.forEach((_, i) => { $('val-res-' + i).textContent = $('inp-res-' + i).value + '%'; });
 }
 
 const formList = (prefix, names) => names.map((_, i) => $(prefix + '-' + i).value).join(',');
@@ -807,7 +898,7 @@ function readForm() {
   const gen = {};
   for (const [key, id] of Object.entries(FORM_FIELDS)) gen[key] = $(id).value;
   gen.seed = gen.seed.trim() || 'e';
-  gen.res = formList('inp-res', RESOURCE_NAMES);
+  gen.res = readResources();
   gen.anom = formList('inp-anom', ANOMALY_NAMES);
   gen.cata = formList('inp-cata', CATASTROPHE_NAMES);
   return gen;
@@ -817,7 +908,8 @@ function writeForm(gen) {
   for (const [key, id] of Object.entries(FORM_FIELDS)) {
     if (gen[key] !== undefined) $(id).value = gen[key];
   }
-  const lists = [['res', 'inp-res', RESOURCE_NAMES], ['anom', 'inp-anom', ANOMALY_NAMES], ['cata', 'inp-cata', CATASTROPHE_NAMES]];
+  writeResources(gen.res);
+  const lists = [['anom', 'inp-anom', ANOMALY_NAMES], ['cata', 'inp-cata', CATASTROPHE_NAMES]];
   for (const [key, prefix, names] of lists) {
     const values = String(gen[key] ?? '').split(',');
     names.forEach((_, i) => {
@@ -1110,7 +1202,7 @@ function keepSymbolSize() {
       }
       const { cx, cy, t0 } = el.dataset;
       // Значки при приближении крупнее подписей, иначе их трудно различить.
-      const k = el.matches('.settlement-icon, .site-icon') ? Math.min(1, f * 1.5) : f;
+      const k = el.matches('.settlement-icon, .site-icon, .dep') ? Math.min(1, f * 1.5) : f;
       el.setAttribute('transform', `${t0} translate(${cx} ${cy}) scale(${k}) translate(${-cx} ${-cy})`);
     }
   }
@@ -1135,6 +1227,41 @@ function applyLayerToggles() {
   });
   $('btn-legend-quick').classList.toggle('active', $('chk-legend').checked);
   updateLegendPanel();
+}
+
+// Выбор «какие месторождения показать»: всё, группа или один ресурс.
+function fillResourceFilter() {
+  const svg = $('map-stage').querySelector('svg');
+  if (!svg) return;
+  const counts = new Map();
+  svg.querySelectorAll('#layer-deposits g.dep').forEach((g) => {
+    counts.set(g.dataset.item, (counts.get(g.dataset.item) || 0) + 1);
+  });
+  const select = $('res-filter');
+  const chosen = select.value;
+  select.replaceChildren(new Option('Месторождения: все ресурсы', ''));
+  for (const cat of resourceCatalog) {
+    const present = cat.items.filter((it) => counts.has(it.id));
+    if (!present.length) continue;
+    const group = document.createElement('optgroup');
+    group.label = cat.name;
+    group.append(new Option(`Вся группа: ${cat.name}`, 'cat:' + cat.id));
+    present.forEach((it) => group.append(new Option(`${it.name} (${counts.get(it.id)})`, 'item:' + it.id)));
+    select.append(group);
+  }
+  select.value = chosen;
+  if (select.selectedIndex < 0) select.value = '';
+  applyResourceFilter();
+}
+
+function applyResourceFilter() {
+  const svg = $('map-stage').querySelector('svg');
+  if (!svg) return;
+  const [kind, id] = $('res-filter').value.split(':');
+  svg.querySelectorAll('#layer-deposits g.dep').forEach((g) => {
+    const shown = !kind || (kind === 'cat' ? g.dataset.cat : g.dataset.item) === id;
+    g.style.display = shown ? '' : 'none';
+  });
 }
 
 function activeWaypoints() {
@@ -1728,6 +1855,7 @@ async function loadWorld(o = {}) {
     const stale = $('map-stage').querySelector('#layer-tiles');
     if (stale) stale.replaceChildren();
     clipToMap();
+    fillResourceFilter();
     const current = $('map-stage').querySelector('svg');
     if (current) {
       delete current.dataset.symbolScale;
@@ -1813,7 +1941,8 @@ async function renderInspectCard(info, site) {
     ...(info.realm_name ? [['Держава', info.realm_name]] : []),
     ...(info.nearest_settlement ? [['Ближ. город', `${info.nearest_settlement} (${Math.round(info.nearest_dist_km)} км)`]] : []),
     ...(info.nearest_wild_site ? [['Ближ. лагерь', `${info.nearest_wild_site} (${Math.round(info.nearest_wild_dist_km)} км)`]] : []),
-    ...(info.nearest_deposit ? [['Месторожд.', `${info.nearest_deposit} (${Math.round(info.nearest_deposit_dist_km)} км)`]] : []),
+    ...(info.nearby_resources ? [['Ресурсы рядом', info.nearby_resources]]
+      : info.nearest_deposit ? [['Месторожд.', `${info.nearest_deposit} (${Math.round(info.nearest_deposit_dist_km)} км)`]] : []),
   ];
   if (info.zones) rows.unshift(['Зона', info.zones]);
   if (site) {
@@ -2091,7 +2220,7 @@ function parseSave(text) {
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const gen = {};
   for (const key of [...Object.keys(FORM_FIELDS), 'res', 'anom', 'cata']) {
-    if (data.gen[key] !== undefined) gen[key] = str(data.gen[key]);
+    if (data.gen[key] !== undefined) gen[key] = key === 'res' ? String(data.gen[key]).slice(0, 4000) : str(data.gen[key]);
   }
   const civ = data.civ || {};
   const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -2121,6 +2250,7 @@ function markStyle() {
 async function loadSaveText(text) {
   let save;
   try {
+    await catalogReady;
     save = parseSave(text);
   } catch (err) {
     alert('Не удалось открыть файл: ' + err.message);
@@ -2306,6 +2436,11 @@ function wireEvents() {
   document.querySelectorAll('input[data-layer]').forEach((cb) => {
     cb.addEventListener('change', applyLayerToggles);
   });
+  $('res-filter').addEventListener('change', () => {
+    document.querySelector('input[data-layer="layer-deposits"]').checked = true;
+    applyLayerToggles();
+    applyResourceFilter();
+  });
   $('btn-legend-quick').onclick = () => {
     $('chk-legend').checked = !$('chk-legend').checked;
     applyLayerToggles();
@@ -2400,7 +2535,7 @@ function wireEvents() {
         handleMarkerClick(px, py);
       } else {
         const icon = e.target.closest('.settlement-icon');
-        const site = e.target.closest('.site-icon');
+        const site = e.target.closest('.site-icon, .dep');
         if (icon) {
           inspectSettlement(icon.dataset.id, icon.dataset.lat, icon.dataset.lon);
         } else if (site) {
@@ -2420,7 +2555,7 @@ function wireEvents() {
   }, { passive: false });
 
   vp.addEventListener('dblclick', (e) => {
-    if (state.tool !== 'inspect' || e.target.closest('.settlement-icon, .site-icon')) return;
+    if (state.tool !== 'inspect' || e.target.closest('.settlement-icon, .site-icon, .dep')) return;
     const r = vp.getBoundingClientRect();
     zoomAt(e.clientX - r.left, e.clientY - r.top, 2);
   });
@@ -2431,6 +2566,8 @@ function wireEvents() {
 buildParamForm();
 wireEvents();
 syncFormLabels();
+catalogReady = loadResourceCatalog();
+catalogReady.catch((err) => showToast(err.message, 6000));
 // Генерация не начинается сама: сначала стартовое окно.
 showModal();
 </script>

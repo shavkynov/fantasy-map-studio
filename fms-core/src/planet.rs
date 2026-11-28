@@ -11,7 +11,8 @@ use crate::features::{self, FeatureParams, WorldFeature};
 use crate::geography::{self, Geography};
 use crate::grid::Grid;
 use crate::hydrology::{self, Hydrology};
-use crate::resources::{self, ResourceParams, Resources};
+use crate::catalog::{self, ResourceParams};
+use crate::resources::{self, Resources};
 use crate::tectonic::{self, Options, World};
 use crate::toponymy::{self, WorldNames};
 
@@ -115,7 +116,7 @@ fn generate_physical_core(
     let mut biomes = biomes::classify(&grid, &tectonic, &erosion, &climate, &hydrology);
     features::apply_biomes(&grid, &mut biomes, &hydrology, &climate, &features, seed);
     let geography = geography::analyze(&grid, &tectonic, &erosion, &climate, &hydrology, &biomes);
-    let resources = resources::compute_with_adjust(
+    let mut resources = resources::compute_with_adjust(
         &grid,
         &tectonic,
         &erosion,
@@ -127,6 +128,16 @@ fn generate_physical_core(
         |fields| features::apply_resources(&grid, fields, &hydrology, &features, seed),
     );
     features::place_ruins(&grid, &hydrology, &climate, &opt.features, &mut features, seed);
+    let inputs = catalog::Inputs {
+        grid: &grid,
+        world: &tectonic,
+        erosion: &erosion,
+        climate: &climate,
+        hydrology: &hydrology,
+        biomes: &biomes,
+        features: &features,
+    };
+    resources.items = catalog::place(&inputs, &opt.resources, seed);
     Ok((grid, tectonic, currents, climate, erosion, hydrology, biomes, geography, resources, features))
 }
 

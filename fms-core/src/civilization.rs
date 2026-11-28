@@ -9,7 +9,8 @@ use crate::geography::{Geography, MarineZone};
 use crate::grid::{blur_xwrap, slope_field, Grid};
 use crate::hydrology::{Hydrology, MouthKind};
 use crate::planet::Planet;
-use crate::resources::{ResourceKind, Resources};
+use crate::catalog::{self, Category};
+use crate::resources::Resources;
 use crate::rng::{Noise, Rng};
 use crate::toponymy;
 use std::cmp::Ordering;
@@ -2407,14 +2408,22 @@ pub fn simulate(
         let town_units: Vec<[f64; 3]> = settlements.iter().map(|s| unit(s.cell)).collect();
         let mut taken: Vec<[f64; 3]> = wild_sites.iter().map(|ws| unit(ws.cell)).collect();
         let mut cands: Vec<(WildSiteKind, usize, f32)> = Vec::new();
-        for d in &resources.deposits {
-            let kind = match d.kind {
-                ResourceKind::Iron | ResourceKind::CopperGold => WildSiteKind::Mine,
-                ResourceKind::Coal | ResourceKind::GemsRare => WildSiteKind::Shaft,
-                ResourceKind::Salt => WildSiteKind::Saltworks,
+        for d in &resources.items {
+            let item = &catalog::CATALOG[d.item as usize];
+            let kind = match item.category {
+                Category::Ferrous | Category::NonFerrous | Category::Precious | Category::Rare | Category::FantasyMetals => {
+                    WildSiteKind::Mine
+                }
+                Category::Gems | Category::FantasyMinerals => WildSiteKind::Shaft,
+                Category::Fuel if matches!(item.slug, "coal" | "lignite") => WildSiteKind::Shaft,
+                Category::Chemical if matches!(item.slug, "salt" | "potash") => WildSiteKind::Saltworks,
                 _ => continue,
             };
-            cands.push((kind, d.cell, d.richness));
+            // Разные ресурсы равной пригодности чередуются по шуму, а не по порядку каталога.
+            let (cx, cy) = grid.xy(d.cell);
+            let u = grid.unit_vec(cx, cy);
+            let jitter = 0.4 * layout_noise.fbm(u[0] * 13.1 - 3.3, u[1] * 13.1 + 2.9, u[2] * 13.1 - 0.8, 2) as f32;
+            cands.push((kind, d.cell, d.richness + jitter));
         }
         for i in 0..n {
             if hydrology.is_ocean[i] != 0 || hydrology.is_lake[i] != 0 {

@@ -305,3 +305,24 @@ fn api_region_inspect_uses_reg_window_over_point_lat_lon() {
         "expected inspect in region mode to hit on-screen reg_* window and return local settlement `{rst_name}`: {ins_json}"
     );
 }
+
+#[test]
+fn resource_catalog_and_selection() {
+    let app = StudioApp::new().expect("init studio app");
+    let body = |t: &str| String::from_utf8(app.handle_raw_target(t).body).unwrap();
+    let catalog = body("/api/resources");
+    for needle in ["\"id\":\"ferrous\"", "\"id\":\"iron\",\"default\":100", "\"id\":\"mana\",\"default\":0"] {
+        assert!(catalog.contains(needle), "{needle}");
+    }
+    let plain = body("/api/world/overlay.svg?seed=res&w=120");
+    assert!(plain.contains("data-item=\"iron\""));
+    assert!(!plain.contains("data-item=\"mana\""));
+    let chosen = body("/api/world/overlay.svg?seed=res&w=120&res=iron:0,mana:200");
+    assert!(!chosen.contains("data-item=\"iron\""));
+    assert!(chosen.contains("data-item=\"mana\""));
+    // Старое сохранение: восемь чисел по группам.
+    let legacy = body("/api/world/overlay.svg?seed=res&w=120&res=0,100,100,100,100,100,100,100");
+    assert!(!legacy.contains("data-item=\"iron\""));
+    assert!(legacy.contains("data-item=\"copper\""));
+    assert!(body("/api/world?seed=res&w=120&res=iron:0,mana:200").contains("res=iron:0,mana:200"));
+}
