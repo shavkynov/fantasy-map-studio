@@ -43,6 +43,9 @@ pub fn patterson_phi(y: f64) -> Option<f64> {
 
 /// Подбирает океанический меридиан разреза: приоритет — чистое окно без материков, иначе минимум взвешенного пересечения суши.
 pub fn find_optimal_seam_lon(planet: &Planet) -> f64 {
+    if let Some(lon) = planet.seam_lon_override {
+        return lon;
+    }
     let gw = planet.grid.w;
     let gh = planet.grid.h;
     let n_bins = 720usize;

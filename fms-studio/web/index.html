@@ -37,7 +37,7 @@
     cursor: grab;
     background: radial-gradient(circle at 50% 45%, #23211e 0%, #141311 100%);
   }
-  #viewport.tool-road, #viewport.tool-marker { cursor: crosshair; }
+  #viewport.tool-road, #viewport.tool-marker, #viewport.tool-terrain { cursor: crosshair; }
   #viewport.panning { cursor: grabbing !important; }
   #panzoom {
     position: absolute; left: 0; top: 0;
@@ -232,6 +232,7 @@
     position: fixed;
     bottom: 16px; left: 50%;
     transform: translateX(-50%);
+    width: max-content; max-width: calc(100vw - 32px);
     display: flex; flex-direction: column; align-items: center; gap: 8px;
     z-index: 30;
     pointer-events: none;
@@ -243,7 +244,11 @@
     padding: 5px 10px;
     font-size: 12px;
   }
-  #tool-subbar.show { display: inline-flex; }
+  #tool-subbar.show { display: inline-flex; flex-wrap: wrap; justify-content: center; max-width: calc(100vw - 32px); }
+  body.terrain #toast-banner { bottom: 150px; }
+  #tool-subbar button:disabled { opacity: 0.35; cursor: default; }
+  #layer-edit-preview { pointer-events: none; }
+  #layer-edit-preview ellipse { vector-effect: non-scaling-stroke; }
   #tool-subbar input[type="text"] {
     background: rgba(255, 255, 255, 0.07);
     border: 1px solid var(--border);
@@ -595,6 +600,7 @@
     <button id="tool-inspect" class="active">Обзор</button>
     <button id="tool-road">Дорога</button>
     <button id="tool-marker">Метка</button>
+    <button id="tool-terrain" title="Править сушу и воду">Рельеф</button>
   </div>
 </div>
 
@@ -740,6 +746,14 @@ const state = {
   customRoads: [],      // [{ id, cls, is_sea, fromName, toName, lengthKm, maxElevM, geo_pts }]
   markerSeq: 0,
   inspectPoint: null,   // { lat, lon }
+  edit: {               // редактор рельефа
+    brush: 'l',         // l суша, w вода, i острова, m горы, p равнина
+    size: 40,           // радиус кисти в пикселях экрана
+    draft: [],          // мазки: строки «инструмент.радиус.широта.долгота…» (десятые доли градуса)
+    redo: [],
+    painting: null,     // { r, pts, lastX, lastY }
+    cursor: null,       // [px, py] на карте
+  },
   scale: 1,
   tx: 0,
   ty: 0,
@@ -1562,7 +1576,9 @@ function updateToolSubbar() {
     return;
   }
   bar.classList.add('show');
-  if (state.tool === 'road') {
+  if (state.tool === 'terrain') {
+    terrainSubbar(bar);
+  } else if (state.tool === 'road') {
     bar.innerHTML = `
       <button data-tier="1" class="${state.roadTier === 1 ? 'active' : ''}">Тропа</button>
       <button data-tier="2" class="${state.roadTier === 2 ? 'active' : ''}">Дорога</button>
@@ -1607,6 +1623,221 @@ function updateToolSubbar() {
   }
 }
 
+// ── Редактор рельефа ────────────────────────────────────────────────
+// Пользователь мажет грубо; природный берег, реки и биомы строит сервер (fms-core/src/edits.rs).
+const BRUSHES = {
+  l: { name: 'Суша', color: '#8fbf5a', hint: 'Нарастить берег или нарисовать новую землю' },
+  w: { name: 'Вода', color: '#4f9bd9', hint: 'Залив, пролив или озеро' },
+  i: { name: 'Острова', color: '#d9b35a', hint: 'Щёлкните — появится архипелаг' },
+  m: { name: 'Горы', color: '#b07a52', hint: 'Хребет (только по суше)' },
+  p: { name: 'Равнина', color: '#d8d2a0', hint: 'Сгладить горы' },
+};
+const BRUSH_SIZES = [[20, 'тонкая'], [40, 'средняя'], [80, 'широкая']];
+const MAX_STROKES = 120;
+const MAX_EDIT_POINTS = 2000;
+const EARTH_KM = 6371;
+
+const appliedStrokes = () => (state.gen && state.gen.edit ? state.gen.edit.split('~') : []);
+const editPointCount = (list) => list.reduce((n, t) => n + (t.split('.').length - 2) / 2, 0);
+const editDirty = () => state.edit.draft.join('~') !== appliedStrokes().join('~');
+
+function resetEditDraft() {
+  state.edit.draft = appliedStrokes();
+  state.edit.redo = [];
+  state.edit.painting = null;
+}
+
+function svgToGeo(proj, x, y) {
+  const [fx, fy, fw, fh] = proj.frame;
+  const dlon = (x - fx - fw * 0.5) / proj.px_per_unit + proj.origin_x_rad;
+  const yp = proj.origin_y_pat - (y - fy - fh * 0.5) / proj.px_per_unit;
+  if (Math.abs(dlon) > Math.PI) return null;
+  let lo = -Math.PI / 2, hi = Math.PI / 2;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (pattersonY(mid) < yp) lo = mid; else hi = mid;
+  }
+  const lat = Math.max(-89, Math.min(89, lo * 180 / Math.PI));
+  const lon = ((proj.center_lon + dlon * 180 / Math.PI) % 360 + 540) % 360 - 180;
+  return [lat, lon];
+}
+
+function eventToMap(e) {
+  const svg = $('map-stage').querySelector('svg');
+  if (!svg) return null;
+  const rect = svg.getBoundingClientRect();
+  const vb = svg.viewBox.baseVal;
+  return [(e.clientX - rect.left) / rect.width * vb.width, (e.clientY - rect.top) / rect.height * vb.height];
+}
+
+function brushRadiusKm() {
+  const km = state.edit.size / state.scale / state.world.proj.px_per_unit * EARTH_KM;
+  return Math.round(Math.max(60, Math.min(1200, km)));
+}
+
+// Эллипс следа кисти: проекция растягивает круг на сфере тем сильнее, чем выше широта.
+function brushEllipse(lat, lon, km) {
+  const proj = state.world.proj;
+  const [x, y] = worldGeoToSvg(proj, lat, lon);
+  const ang = km / EARTH_KM;
+  const phi = lat * Math.PI / 180;
+  const dy = (pattersonY(phi + ang / 2) - pattersonY(phi - ang / 2)) / ang;
+  return { x, y, rx: ang / Math.max(0.2, Math.cos(phi)) * proj.px_per_unit, ry: ang * dy * proj.px_per_unit };
+}
+
+function strokeShapes(code, km, pts) {
+  const color = (BRUSHES[code] || BRUSHES.l).color;
+  const ring = code === 'i' ? ' stroke="#fff" stroke-width="1.5" stroke-dasharray="4 4"' : '';
+  const dots = pts.map(([lat, lon]) => {
+    const e = brushEllipse(lat, lon, km);
+    return `<ellipse cx="${e.x.toFixed(1)}" cy="${e.y.toFixed(1)}" rx="${e.rx.toFixed(1)}" ry="${e.ry.toFixed(1)}"${ring}/>`;
+  }).join('');
+  // Прозрачность на группе: пересечения пятен не темнеют.
+  return `<g fill="${color}" opacity="0.5">${dots}</g>`;
+}
+
+// Между точками мазка добавляются промежуточные, чтобы след выглядел сплошным.
+function previewPoints(km, pts) {
+  const out = pts.slice(0, 1);
+  const step = km / EARTH_KM * 180 / Math.PI * 0.4;
+  for (let i = 1; i < pts.length; i++) {
+    const [a, b] = [pts[i - 1], pts[i]];
+    let dlon = ((b[1] - a[1]) % 360 + 540) % 360 - 180;
+    const n = Math.max(1, Math.min(60, Math.ceil(Math.hypot(b[0] - a[0], dlon) / step)));
+    for (let k = 1; k <= n; k++) out.push([a[0] + (b[0] - a[0]) * k / n, a[1] + dlon * k / n]);
+  }
+  return out;
+}
+
+function renderEditPreview() {
+  const svg = $('map-stage').querySelector('svg');
+  if (!svg || !state.world) return;
+  let layer = svg.querySelector('#layer-edit-preview');
+  if (state.tool !== 'terrain') {
+    if (layer) layer.remove();
+    return;
+  }
+  if (!layer) {
+    layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    layer.id = 'layer-edit-preview';
+  }
+  svg.appendChild(layer);
+  const applied = appliedStrokes();
+  let html = state.edit.draft.map((text, i) => {
+    if (applied[i] === text) return '';
+    const [code, km, ...n] = text.split('.');
+    const pts = [];
+    for (let k = 0; k + 1 < n.length; k += 2) pts.push([n[k] / 10, n[k + 1] / 10]);
+    return strokeShapes(code, Number(km), previewPoints(Number(km), pts));
+  }).join('');
+  const live = state.edit.painting;
+  if (live) html += strokeShapes(state.edit.brush, live.r, previewPoints(live.r, live.pts));
+  const cur = state.edit.cursor && svgToGeo(state.world.proj, ...state.edit.cursor);
+  if (cur) {
+    const e = brushEllipse(cur[0], cur[1], live ? live.r : brushRadiusKm());
+    html += `<ellipse cx="${e.x}" cy="${e.y}" rx="${e.rx}" ry="${e.ry}" fill="none" stroke="#fff" stroke-width="1.5"/>`;
+  }
+  layer.innerHTML = html;
+}
+
+function startStroke(e) {
+  if (!state.world || state.loading) return;
+  if (state.edit.draft.length >= MAX_STROKES || editPointCount(state.edit.draft) >= MAX_EDIT_POINTS) {
+    showToast('Достигнут предел правок — уберите часть мазков', 3000);
+    return;
+  }
+  const at = eventToMap(e);
+  const geo = at && svgToGeo(state.world.proj, ...at);
+  if (!geo) return;
+  state.edit.painting = { r: brushRadiusKm(), pts: [geo], lastX: e.clientX, lastY: e.clientY };
+  renderEditPreview();
+}
+
+function moveStroke(e) {
+  if (state.tool !== 'terrain' || !state.world) return;
+  const live = state.edit.painting;
+  const over = live || e.target.closest?.('#map-stage');
+  state.edit.cursor = over ? eventToMap(e) : null;
+  if (live && Math.hypot(e.clientX - live.lastX, e.clientY - live.lastY) >= state.edit.size * 0.45
+      && editPointCount(state.edit.draft) + live.pts.length < MAX_EDIT_POINTS) {
+    const geo = state.edit.cursor && svgToGeo(state.world.proj, ...state.edit.cursor);
+    if (geo) {
+      live.pts.push(geo);
+      live.lastX = e.clientX;
+      live.lastY = e.clientY;
+    }
+  }
+  renderEditPreview();
+}
+
+function endStroke() {
+  const live = state.edit.painting;
+  if (!live) return;
+  state.edit.painting = null;
+  const nums = live.pts.map(([lat, lon]) => `${Math.round(lat * 10)}.${Math.round(lon * 10)}`).join('.');
+  state.edit.draft.push(`${state.edit.brush}.${live.r}.${nums}`);
+  state.edit.redo = [];
+  updateToolSubbar();
+  renderEditPreview();
+}
+
+function undoStroke() {
+  if (!state.edit.draft.length) return;
+  state.edit.redo.push(state.edit.draft.pop());
+  updateToolSubbar();
+  renderEditPreview();
+}
+
+function redoStroke() {
+  if (!state.edit.redo.length) return;
+  state.edit.draft.push(state.edit.redo.pop());
+  updateToolSubbar();
+  renderEditPreview();
+}
+
+async function applyEdits() {
+  if (!state.world || state.loading || !editDirty()) return;
+  const before = state.gen;
+  const gen = { ...state.gen, edit: state.edit.draft.join('~') };
+  if (!gen.edit) delete gen.edit;
+  state.gen = gen;
+  const saved = { scale: state.scale, tx: state.tx, ty: state.ty };
+  state.inspectPoint = null;
+  $('inspect-card').classList.remove('open');
+  if (!(await loadWorld({ view: () => saved }))) state.gen = before;
+  updateToolSubbar();
+  renderEditPreview();
+}
+
+function terrainSubbar(bar) {
+  const ed = state.edit;
+  bar.innerHTML = Object.entries(BRUSHES).map(([code, b]) =>
+    `<button data-brush="${code}" title="${b.hint}" class="${ed.brush === code ? 'active' : ''}">${b.name}</button>`).join('')
+    + '<span class="sep"></span>'
+    + BRUSH_SIZES.map(([px, name]) =>
+      `<button data-size="${px}" title="Кисть: ${name}. Чем ближе карта, тем мельче мазок" class="${ed.size === px ? 'active' : ''}">${name}</button>`).join('')
+    + `<span class="sep"></span>
+      <button id="btn-edit-undo" title="Отменить мазок (Ctrl+Z)" ${ed.draft.length ? '' : 'disabled'}>↶</button>
+      <button id="btn-edit-redo" title="Вернуть мазок (Ctrl+Shift+Z)" ${ed.redo.length ? '' : 'disabled'}>↷</button>
+      <button id="btn-edit-reset" class="subtle" title="Убрать все правки" ${ed.draft.length ? '' : 'disabled'}>Сбросить</button>
+      <button id="btn-edit-apply" class="primary" title="Пересчитать мир с правками (Enter)" ${editDirty() ? '' : 'disabled'}>Применить</button>`;
+  bar.querySelectorAll('button[data-brush]').forEach((b) => {
+    b.onclick = () => { ed.brush = b.dataset.brush; updateToolSubbar(); showToast(BRUSHES[ed.brush].hint, 2000); };
+  });
+  bar.querySelectorAll('button[data-size]').forEach((b) => {
+    b.onclick = () => { ed.size = Number(b.dataset.size); updateToolSubbar(); };
+  });
+  $('btn-edit-undo').onclick = undoStroke;
+  $('btn-edit-redo').onclick = redoStroke;
+  $('btn-edit-reset').onclick = () => {
+    ed.redo = ed.draft.slice().reverse();
+    ed.draft = [];
+    updateToolSubbar();
+    renderEditPreview();
+  };
+  $('btn-edit-apply').onclick = applyEdits;
+}
+
 function clearCustomItems() {
   state.customMarkers = [];
   state.customRoads = [];
@@ -1628,8 +1859,19 @@ function setTool(nextTool) {
   $('tool-inspect').classList.toggle('active', nextTool === 'inspect');
   $('tool-road').classList.toggle('active', nextTool === 'road');
   $('tool-marker').classList.toggle('active', nextTool === 'marker');
+  vp.classList.toggle('tool-terrain', nextTool === 'terrain');
+  document.body.classList.toggle('terrain', nextTool === 'terrain');
+  $('tool-terrain').classList.toggle('active', nextTool === 'terrain');
+  state.edit.painting = null;
+  state.edit.cursor = null;
+  if (nextTool === 'terrain') {
+    $('inspect-card').classList.remove('open');
+    state.inspectPoint = null;
+    showToast('Мажьте по карте и нажмите «Применить». Сдвинуть карту — правая кнопка или пробел', 4500);
+  }
   updateToolSubbar();
   renderCustomOverlays();
+  renderEditPreview();
 }
 
 function triggerDownload(url, filename) {
@@ -1874,6 +2116,8 @@ async function loadWorld(o = {}) {
     $('badge-seed').textContent = 'seed: ' + data.seed;
     updateCivUi(data);
     renderCustomOverlays();
+    renderEditPreview();
+    if (state.tool === 'terrain') updateToolSubbar();
     updateDownloads();
     return true;
   } catch (err) {
@@ -2179,8 +2423,14 @@ function closeWorldModal() {
 }
 
 async function generateFromForm() {
+  const prev = state.gen;
   resetCivForNewWorld();
   state.gen = readForm();
+  // Правки привязаны к форме суши: держим их, пока тектоника та же.
+  if (prev && prev.edit && ['seed', 'w', 'continents', 'activity', 'water_depth'].every((k) => prev[k] === state.gen[k])) {
+    state.gen.edit = prev.edit;
+  }
+  resetEditDraft();
   state.civ.realms = $('inp-civ-realms').checked;
   state.civ.cities = $('inp-civ-cities').checked;
   state.civ.routes = $('inp-civ-routes').checked;
@@ -2228,6 +2478,9 @@ function parseSave(text) {
   for (const key of [...Object.keys(FORM_FIELDS), 'res', 'anom', 'cata']) {
     if (data.gen[key] !== undefined) gen[key] = key === 'res' ? String(data.gen[key]).slice(0, 4000) : str(data.gen[key]);
   }
+  if (typeof data.gen.edit === 'string' && /^[lwimp0-9.~-]+$/.test(data.gen.edit)) {
+    gen.edit = data.gen.edit.slice(0, 40000);
+  }
   const civ = data.civ || {};
   const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
   return {
@@ -2269,9 +2522,12 @@ async function loadSaveText(text) {
   markStyle();
   writeForm(save.gen);
   state.gen = readForm();
+  if (save.gen.edit) state.gen.edit = save.gen.edit;
+  resetEditDraft();
   $('modal-backdrop').classList.remove('open');
   if (!(await loadWorld())) {
     Object.assign(state, before);
+    resetEditDraft();
     markStyle();
     if (!state.world) showModal();
     return;
@@ -2361,6 +2617,8 @@ function wireEvents() {
     resetCivForNewWorld();
     state.civ = { ...civ, salt: 0 };
     state.gen = { ...state.gen, seed: randomSeedName() };
+    delete state.gen.edit;
+    resetEditDraft();
     writeForm(state.gen);
     loadWorld();
   };
@@ -2454,6 +2712,7 @@ function wireEvents() {
   $('tool-inspect').onclick = () => setTool('inspect');
   $('tool-road').onclick = () => setTool('road');
   $('tool-marker').onclick = () => setTool('marker');
+  $('tool-terrain').onclick = () => setTool('terrain');
   $('btn-inspect-close').onclick = () => {
     $('inspect-card').classList.remove('open');
     state.inspectPoint = null;
@@ -2470,7 +2729,19 @@ function wireEvents() {
   vp.addEventListener('contextmenu', (e) => e.preventDefault());
 
   window.addEventListener('keydown', (e) => {
+    if (state.tool === 'terrain' && document.activeElement.tagName !== 'INPUT'
+        && !$('modal-backdrop').classList.contains('open')) {
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.code === 'KeyY')) {
+        e.preventDefault();
+        if (e.code === 'KeyY' || e.shiftKey) redoStroke(); else undoStroke();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        applyEdits();
+      }
+    }
     if (e.key === 'Escape') {
+      state.edit.painting = null;
+      renderEditPreview();
       closePopovers();
       closeWorldModal();
       if (state.tool === 'road' && state.roadFrom) {
@@ -2489,6 +2760,10 @@ function wireEvents() {
   });
 
   vp.addEventListener('mousedown', (e) => {
+    if (state.tool === 'terrain' && e.button === 0 && !state.spaceDown && e.target.closest('#map-stage')) {
+      startStroke(e);
+      return;
+    }
     if (e.button === 0 || e.button === 1 || e.button === 2) {
       state.panCandidate = true;
       state.dragging = (e.button === 1 || e.button === 2 || state.spaceDown);
@@ -2499,6 +2774,7 @@ function wireEvents() {
   });
 
   window.addEventListener('mousemove', (e) => {
+    moveStroke(e);
     if (!state.panCandidate) return;
     const dx = e.clientX - state.lastX;
     const dy = e.clientY - state.lastY;
@@ -2516,6 +2792,7 @@ function wireEvents() {
   });
 
   window.addEventListener('mouseup', (e) => {
+    endStroke();
     if (!state.panCandidate) return;
     const wasDragging = state.dragging;
     state.panCandidate = false;
@@ -2537,7 +2814,7 @@ function wireEvents() {
         handleRoadClick(px, py);
       } else if (state.tool === 'marker') {
         handleMarkerClick(px, py);
-      } else {
+      } else if (state.tool === 'inspect') {
         const icon = e.target.closest('.settlement-icon');
         const site = e.target.closest('.site-icon, .dep');
         if (icon) {

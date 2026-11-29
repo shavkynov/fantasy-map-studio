@@ -398,3 +398,36 @@ fn api_world_features_and_resources_params() {
     let ins_json = String::from_utf8(ins_res.body).expect("utf8 inspect");
     assert!(!ins_json.contains("\"zones\":\"\""), "expected non-empty zone at feature center: {ins_json}");
 }
+
+#[test]
+fn api_terrain_edits_raise_land_and_keep_the_map_frame() {
+    let app = StudioApp::new().expect("init studio app");
+    let mut q = HashMap::new();
+    q.insert("seed".to_string(), "e".to_string());
+    q.insert("w".to_string(), "180".to_string());
+    let body = |q: &HashMap<String, String>, path: &str| {
+        let res = app.handle_get(path, q);
+        assert_eq!(res.status, 200);
+        String::from_utf8(res.body).expect("utf8")
+    };
+    let center = |s: &str| {
+        let from = s.find("\"center_lon\":").expect("proj");
+        s[from..from + s[from..].find(',').expect("comma")].to_string()
+    };
+    let plain = body(&q, "/api/world");
+
+    // Точка в открытом океане: мазок суши поднимает там берег.
+    let mut at = q.clone();
+    at.insert("lat".into(), "-55.0".into());
+    at.insert("lon".into(), "-120.0".into());
+    let sea = body(&at, "/api/inspect");
+    assert!(sea.contains("\"is_ocean\":true"), "{sea}");
+
+    q.insert("edit".into(), "l.900.-550.-1200".into());
+    let edited = body(&q, "/api/world");
+    assert!(edited.contains("&edit=l.900.-550.-1200"), "правки должны попадать в ссылки: {edited}");
+    assert_eq!(center(&plain), center(&edited), "разрез карты не должен смещаться");
+    at.insert("edit".into(), "l.900.-550.-1200".into());
+    let land = body(&at, "/api/inspect");
+    assert!(land.contains("\"is_ocean\":false"), "{land}");
+}

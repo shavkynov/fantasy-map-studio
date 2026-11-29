@@ -6,6 +6,7 @@ use crate::biomes::{self, Biomes};
 use crate::civilization::{self, Civilization, CivilizationOptions};
 use crate::climate::{self, Climate, ClimateParams};
 use crate::currents::{self, Currents};
+use crate::edits::{self, Stroke};
 use crate::erosion::{self, ErosionParams, ErosionResult};
 use crate::features::{self, FeatureParams, WorldFeature};
 use crate::geography::{self, Geography};
@@ -28,6 +29,8 @@ pub struct PlanetOptions {
     pub features: FeatureParams,
     /// Обилие природных ресурсов.
     pub resources: ResourceParams,
+    /// Ручные правки рельефа (мазки кистью), накладываются после эрозии.
+    pub edits: Vec<Stroke>,
 }
 
 impl PlanetOptions {
@@ -39,6 +42,7 @@ impl PlanetOptions {
             target_realms: 0,
             features: FeatureParams::default(),
             resources: ResourceParams::default(),
+            edits: Vec::new(),
         }
     }
 
@@ -50,6 +54,7 @@ impl PlanetOptions {
             target_realms: 0,
             features: FeatureParams::default(),
             resources: ResourceParams::default(),
+            edits: Vec::new(),
         }
     }
 }
@@ -71,6 +76,9 @@ pub struct Planet {
     pub names: WorldNames,
     /// Руины, аномалии и катастрофы мира.
     pub features: Vec<WorldFeature>,
+    /// Меридиан разреза карты, заданный извне: у правленого мира берётся от исходного,
+    /// чтобы карта не «уезжала» после правок.
+    pub seam_lon_override: Option<f64>,
 }
 
 #[allow(clippy::type_complexity)]
@@ -99,6 +107,7 @@ fn generate_physical_core(
     let clim0 = climate::compute_with_params(&grid, &tectonic.elevation_km, &cur0, seed, &opt.climate);
     let mut erosion = erosion::erode_with_params(&grid, &tectonic, &clim0, seed, &opt.erosion);
     let mut features = features::place_and_shape(&grid, &mut erosion.elevation_km, &opt.features, seed);
+    edits::apply(&grid, &mut erosion.elevation_km, &opt.edits, seed);
 
     let currents = currents::solve_with_rotation(&grid, &erosion.elevation_km, opt.climate.rotation_rate);
     let mut climate = climate::compute_with_params(&grid, &erosion.elevation_km, &currents, seed, &opt.climate);
@@ -165,6 +174,7 @@ pub fn generate_physical_with_options(opt: &PlanetOptions) -> Result<Planet, Str
         civilization,
         names,
         features,
+        seam_lon_override: None,
     })
 }
 
@@ -232,5 +242,6 @@ pub fn generate_with_options(opt: &PlanetOptions) -> Result<Planet, String> {
         civilization,
         names,
         features,
+        seam_lon_override: None,
     })
 }

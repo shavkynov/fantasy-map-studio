@@ -5,12 +5,14 @@ use fms_core::civilization::{
     route_land_road, route_sea_lane, CivilizationOptions, SettlementRole, SettlementTier,
     WildSiteKind,
 };
+use fms_core::edits;
 use fms_core::features::FeatureParams;
 use fms_core::catalog::{Category, ResourceParams, CATALOG};
 use fms_core::resources::ResourceKind;
 use fms_core::geography::{LandmassKind, MarineZone};
 use fms_core::planet::{self, Planet, PlanetOptions};
 use fms_core::region::{self, route_region_road, Region, RegionOptions};
+use fms_render::proj::find_optimal_seam_lon;
 use fms_render::{
     choose_region_window, render_region_with_options, render_world_with_options, AssetPack,
     RegionProj, RenderOptions, RenderOutput, Style, WorldProj,
@@ -85,6 +87,8 @@ struct PhysWorldKey {
     rot_milli: i64,
     resources: ResourceParams,
     features: FeatureParams,
+    /// Ручные правки рельефа в канонической записи `edits::encode`.
+    edits: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -463,10 +467,12 @@ impl StudioApp {
         }
         Self::parse_list(q, "anom", &mut features.anomalies, 5);
         Self::parse_list(q, "cata", &mut features.catastrophes, 4);
+        let strokes = q.get("edit").map(|s| edits::parse(s)).unwrap_or_default();
 
         let mut opt = PlanetOptions::new(&seed);
         opt.resources = resources.clone();
         opt.features = features.clone();
+        opt.edits = strokes.clone();
         opt.tectonic.w = w;
         opt.tectonic.target_continents = continents;
         opt.tectonic.activity = activity;
@@ -487,6 +493,7 @@ impl StudioApp {
             rot_milli: (rot * 1000.0).round() as i64,
             resources,
             features,
+            edits: edits::encode(&strokes),
         };
         let civ = CivKey { realms, cities, routes, target_realms, salt };
         (WorldKey { phys, civ }, opt)
@@ -513,8 +520,9 @@ impl StudioApp {
         );
         let anom = join(p.features.anomalies.iter().map(|v| v.to_string()).collect());
         let cata = join(p.features.catastrophes.iter().map(|v| v.to_string()).collect());
+        let edit = if p.edits.is_empty() { String::new() } else { format!("&edit={}", p.edits) };
         format!(
-            "seed={}&w={}&res={res}&ruins={}&anom={anom}&cata={cata}&continents={}&activity={:.3}&water_depth={:.3}&tilt={:.1}&solar={:.1}&rotation={:.3}&civ_realms={}&civ_cities={}&civ_routes={}&target_realms={}&civ_salt={}&style={}&target_w={}",
+            "seed={}&w={}&res={res}&ruins={}&anom={anom}&cata={cata}&continents={}&activity={:.3}&water_depth={:.3}&tilt={:.1}&solar={:.1}&rotation={:.3}&civ_realms={}&civ_cities={}&civ_routes={}&target_realms={}&civ_salt={}&style={}&target_w={}{edit}",
             url_encode(&p.seed),
             p.w,
             p.features.ruins,
@@ -542,7 +550,15 @@ impl StudioApp {
                 return Ok(p);
             }
         }
-        let planet = Arc::new(planet::generate_physical_with_options(opt)?);
+        let mut built = planet::generate_physical_with_options(opt)?;
+        if !opt.edits.is_empty() {
+            // Разрез карты берём у мира без правок, чтобы она не смещалась при редактировании.
+            let base_key = PhysWorldKey { edits: String::new(), ..pkey.clone() };
+            let base_opt = PlanetOptions { edits: Vec::new(), ..opt.clone() };
+            let base = self.get_or_build_physical(&base_key, &base_opt)?;
+            built.seam_lon_override = Some(find_optimal_seam_lon(&base));
+        }
+        let planet = Arc::new(built);
         let mut guard = self.cache.lock().map_err(|_| "cache poisoned".to_string())?;
         let cache = &mut *guard;
         StudioCache::insert_bounded(&mut cache.phys_planets, &mut cache.phys_lru, pkey.clone(), Arc::clone(&planet), 3);

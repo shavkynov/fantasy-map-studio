@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod civilization;
 pub mod climate;
 pub mod currents;
+pub mod edits;
 pub mod erosion;
 pub mod features;
 pub mod geography;

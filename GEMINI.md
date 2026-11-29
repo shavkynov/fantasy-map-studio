@@ -22,20 +22,21 @@
 
 ## fms-core (`fms-core/src/`)
 
-Конвейер (`planet.rs`, `generate_physical_core`): `tectonic` → `currents` + `climate` → `erosion` → повторно `currents` + `climate` → `hydrology` → `biomes` → `geography` → `resources` → `features::place_ruins` → `catalog::place`; затем `civilization` → `toponymy`.
+Конвейер (`planet.rs`, `generate_physical_core`): `tectonic` → `currents` + `climate` → `erosion` → `features::place_and_shape` → `edits::apply` → повторно `currents` + `climate` → `hydrology` → `biomes` → `geography` → `resources` → `features::place_ruins` → `catalog::place`; затем `civilization` → `toponymy`.
 
 API `planet.rs`:
 - `generate(&tectonic::Options)`, `generate_with_options(&PlanetOptions)` — всё сразу.
 - `generate_physical_with_options` — без стран/городов/дорог; `populate_civilization(&base, &CivilizationOptions) -> Planet` — населить клон (путь студии).
 
-`PlanetOptions { tectonic: Options, climate: ClimateParams, erosion: ErosionParams, target_realms, features: FeatureParams, resources: catalog::ResourceParams }`
+`PlanetOptions { tectonic: Options, climate: ClimateParams, erosion: ErosionParams, target_realms, features: FeatureParams, resources: catalog::ResourceParams, edits: Vec<edits::Stroke> }`
 
-`Planet { seed, grid, tectonic: World, currents, climate, erosion: ErosionResult, hydrology, biomes, geography, resources, civilization, names: WorldNames, features: Vec<WorldFeature> }`
+`Planet { seed, grid, tectonic: World, currents, climate, erosion: ErosionResult, hydrology, biomes, geography, resources, civilization, names: WorldNames, features: Vec<WorldFeature>, seam_lon_override }`
 
 | Файл | Структуры (ключевые поля) | Функции |
 |---|---|---|
 | `grid.rs` | `Grid {w,h,radius_km}` равнопромежуточная; поля = плоские `Vec` длины `w*h` | `idx`, `xy`, `lat_deg`, `lon_deg`, `neighbors4/8`, `spherical_dist_km` |
 | `tectonic.rs` | `Options {seed,w,radius_km,activity,water_depth_km,target_continents,…}`, `World {elevation_km,thickness,margin,rift,trench,suture,…}` | `generate`, `isostasy` |
+| `edits.rs` | `Stroke {tool,radius_km,points}`, `Tool {Land,Water,Islands,Mountains,Plain}` — ручные правки рельефа: грубый мазок → шумный природный берег; климат, реки, биомы пересчитываются конвейером | `apply`, `parse`/`encode` (`l.500.широта.долгота…~w…`, десятые доли градуса; лимиты `MAX_STROKES`, `MAX_POINTS`) |
 | `currents.rs` | `Currents {u,v,speed,temp_anomaly}` | `solve_with_rotation` |
 | `climate.rs` | `ClimateParams {axial_tilt_deg,solar_offset_c,rotation_rate}`, `Climate {temp_c,temp_jan_c,temp_jul_c,precip_mm,aridity_index,glacier,permafrost,…}` | `compute_with_params` |
 | `erosion.rs` | `ErosionParams`, `ErosionResult {elevation_km,incised_km,alluvium_km,…}` — **итоговый рельеф здесь** | `erode_with_params` |
@@ -95,6 +96,8 @@ SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`
 Общие параметры мира (`parse_world_opts`): `seed` (деф. `e`), `w` (90..720, деф. 360), `continents` (0..6), `activity`, `water_depth`, `tilt`, `solar`, `rotation`, `civ_realms`, `civ_cities`, `civ_routes`, `target_realms`, `civ_salt`; плюс `style`, `target_w`.
 Особенности: `res` (`slug:pct,…` — только отличия от обычного, 0..300; 8 чисел по группам — старые сохранения), `ruins` (0..40), `anom` (6 по 0..5), `cata` (6 по 0..4) — списки через запятую.
 UI не генерирует мир при запуске: стартовое окно (параметры или файл). Сохранение мира — JSON с параметрами, метками и дорогами (`saveWorld`/`parseSave`); параметры берутся из `state.gen`, не из полей формы.
+
+**Правки рельефа**: параметр мира `edit` (формат `edits::encode`). Меридиан разреза берётся от мира без правок (`seam_lon_override`), чтобы карта не смещалась. UI — режим «Рельеф» (`state.edit`, `applyEdits`, предпросмотр `#layer-edit-preview`, `svgToGeo` — обратная к `worldGeoToSvg`); применённые мазки живут в `state.gen.edit` и сохраняются в файле мира.
 
 Регион: `reg_lat|lat`, `reg_lon|lon`, `reg_span|span`, `scale` (2..16); `reg_*` имеют приоритет над `lat`/`lon`/`span`.
 
