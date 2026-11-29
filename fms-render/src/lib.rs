@@ -11,6 +11,7 @@ mod scars;
 pub mod svg;
 pub mod terrain;
 pub mod tiles;
+pub mod town;
 
 pub use assets::AssetPack;
 pub use proj::{RegionProj, WorldProj};

@@ -49,6 +49,7 @@ API `planet.rs`:
 | `civilization.rs` | `Civilization {habitability,livelihood,culture_id,realm_id,is_wild,cultures,settlements,wild_sites,realms,trade_routes}`; `Settlement {id,name,cell,role,tier,realm_id,*_score,trade_degree,is_port,river_access}`; `Realm`, `Culture`, `WildSite`, `TradeRoute {cells,segments: Vec<RouteKind>}`; `CivilizationOptions {include_realms,include_cities,include_routes,target_realms,salt}` | `simulate`, `simulate_with_options`, `route_land_road`, `route_sea_lane` |
 | `toponymy.rs` | `WorldNames` (имена объектов `geography` и рек) | `name_world`, `settlement_name` |
 | `region.rs` | `RegionOptions {center_lat/lon_deg,span_lon/lat_deg,scale 2..=16}`; `Region` — своя сетка + собственные поля рельефа/климата/гидрологии, `rivers`, `passes`, `settlements: Vec<RegionSettlement{global_id,…}>`, `roads: Vec<RegionRoad>`, `deposits` | `generate_region(&Planet,&RegionOptions)`, `route_region_road` |
+| `townplan.rs` | `TownPlan {areas,lines,dots,labels,landmarks,…}` в метрах (x восток, y юг) — план поселения: берег, река и дороги берутся с карты мира, размер — из `spec(tier)` (деревня → столица) | `generate(&Planet, settlement_id)` |
 | `rng.rs` | `Rng`, `Noise` — детерминированные, по seed | `Rng::sub(seed,tag)` |
 
 Инвариант: результат детерминирован по seed и параметрам.
@@ -63,6 +64,7 @@ API `planet.rs`:
 - `scars.rs`: следы катастроф на местности вместо значков (`build` → `Prim` → растр и SVG `layer-scars`, `g.scar`); у катастроф нет ни значка, ни пунктирной зоны.
 - `terrain.rs`: `Style`, `RenderOptions`, `OverlayModel` и пины (`SettlementPin`, `WildSitePin`, `DepositPin`, `PoiPin`, `WaterfallPin`, `MapLabel`, `OverlayRoute`), `choose_region_window`, `trace_ocean_currents`. SVG-слои лежат строкой в `OverlayModel.classic_svg_layers`.
 - `proj.rs` — **проекция Паттерсона**: `patterson_y`, `patterson_phi` (обратная), `find_optimal_seam_lon` (разрез по океану), `WorldProj::{fit,project,inverse}`; регион: `RegionProj::{new,project_cell,project_lat_lon,inverse}`. Дубликат прямой формулы в JS: `pattersonY`, `worldGeoToSvg` в `web/index.html` — менять синхронно.
+- `town.rs`: `render_town_svg(&TownPlan, Style)` — лист плана (название, легенда, масштаб); подписи `.lod1`/`.lod2` интерфейс показывает при приближении.
 - `svg.rs` — тонкий делегат в `classic::render_classic_svg`. `png.rs` — свой кодек PNG + `base64_encode`.
 - `assets.rs`: `AssetPack` (спрайты). Классический рендер его **не использует** (`_pack`); `load_default_or_empty` работает и без каталога.
 
@@ -90,6 +92,7 @@ SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`
 - `/api/world` (JSON: размеры, `proj`, `suggested_region`, URL-ы, `realms`, `waypoints`), `/api/world/{map.png,overlay.svg,download.png,download.svg}`
 - `/api/region` и те же `/api/region/{…}`
 - `/api/world/project?lat&lon` → `{x,y,in_bounds}`; `/api/world/unproject?px&py` → `{lat,lon,in_bounds}`
+- `/api/town.svg?settlement_id=N` (+параметры мира, `style`, `download=1`) — план поселения; UI: двойной клик по значку → `openTownPlan`, окно `#town-view`.
 - `/api/resources` — категории и ресурсы каталога для формы и фильтра
 - `/api/inspect` — карточка (`nearby_resources` — в радиусе 400 км); `/api/route_road` — конструктор дорог
 

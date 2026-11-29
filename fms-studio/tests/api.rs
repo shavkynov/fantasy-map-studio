@@ -431,3 +431,41 @@ fn api_terrain_edits_raise_land_and_keep_the_map_frame() {
     let land = body(&at, "/api/inspect");
     assert!(land.contains("\"is_ocean\":false"), "{land}");
 }
+
+#[test]
+fn api_town_plan_grows_with_settlement_tier() {
+    let app = StudioApp::new().expect("init studio app");
+    let mut q = HashMap::new();
+    for (k, v) in [("seed", "e"), ("w", "180"), ("civ_realms", "1"), ("civ_cities", "1"), ("civ_routes", "1")] {
+        q.insert(k.to_string(), v.to_string());
+    }
+    // Здания и улицы для каждого типа поселения, какой встретился в мире.
+    let mut sizes: HashMap<String, Vec<usize>> = HashMap::new();
+    for id in 0..200 {
+        q.insert("settlement_id".into(), id.to_string());
+        let res = app.handle_get("/api/town.svg", &q);
+        if res.status == 404 {
+            break;
+        }
+        assert_eq!(res.status, 200);
+        let svg = String::from_utf8(res.body).expect("utf8");
+        assert!(!svg.contains("NaN") && !svg.contains("inf "), "битые координаты, поселение {id}");
+        assert!(svg.contains("Примечательные места") && svg.contains("Главн") || svg.contains("Тронная"), "нет легенды: {id}");
+        let tail = svg.split("зданий на плане: ").nth(1).expect("сводка");
+        let count: String = tail.chars().take_while(|c| c.is_ascii_digit() || *c == ' ').filter(|c| c.is_ascii_digit()).collect();
+        let tier = svg.split(" · около ").next().and_then(|s| s.rsplit('>').next()).and_then(|s| s.split(" · ").next()).expect("тип");
+        sizes.entry(tier.to_string()).or_default().push(count.parse().expect("число"));
+        if id == 0 {
+            let again = app.handle_get("/api/town.svg", &q);
+            assert_eq!(svg.as_bytes(), again.body, "план детерминирован");
+        }
+    }
+    let avg = |tier: &str| sizes.get(tier).map(|v| v.iter().sum::<usize>() / v.len());
+    let capital = avg("Столица").expect("столица есть всегда");
+    assert!(capital > 4000, "столица мала: {capital}");
+    for tier in ["Крупный торговый город", "Город", "Посёлок"] {
+        if let Some(n) = avg(tier) {
+            assert!(n < capital, "{tier}: {n} не меньше столицы {capital}");
+        }
+    }
+}

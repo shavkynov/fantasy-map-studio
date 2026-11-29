@@ -6,6 +6,7 @@ use fms_core::civilization::{
     WildSiteKind,
 };
 use fms_core::edits;
+use fms_core::townplan;
 use fms_core::features::FeatureParams;
 use fms_core::catalog::{Category, ResourceParams, CATALOG};
 use fms_core::resources::ResourceKind;
@@ -13,6 +14,7 @@ use fms_core::geography::{LandmassKind, MarineZone};
 use fms_core::planet::{self, Planet, PlanetOptions};
 use fms_core::region::{self, route_region_road, Region, RegionOptions};
 use fms_render::proj::find_optimal_seam_lon;
+use fms_render::town::render_town_svg;
 use fms_render::{
     choose_region_window, render_region_with_options, render_world_with_options, AssetPack,
     RegionProj, RenderOptions, RenderOutput, Style, WorldProj,
@@ -710,6 +712,7 @@ impl StudioApp {
                 body: Vec::new(),
             },
             "/api/resources" => StudioResponse::json(build_resources_json()),
+            "/api/town.svg" => self.handle_town(q),
             "/api/world" => match self.get_or_render_world(q) {
                 Ok((wkey, planet, cached, qs)) => StudioResponse::json(build_world_json(&wkey, &planet, &cached, &qs)),
                 Err(e) => StudioResponse::err(400, &e),
@@ -916,6 +919,32 @@ impl StudioApp {
             }
             Err(e) => StudioResponse::err(400, &e),
         }
+    }
+
+    /// План поселения: `settlement_id` и обычные параметры мира; `download=1` — файлом.
+    fn handle_town(&self, q: &HashMap<String, String>) -> StudioResponse {
+        let Some(id) = q.get("settlement_id").and_then(|s| s.parse::<u32>().ok()) else {
+            return StudioResponse::err(400, "Specify settlement_id");
+        };
+        let (wkey, popt) = Self::parse_world_opts(q);
+        let planet = match self.get_or_build_planet(&wkey, &popt) {
+            Ok(p) => p,
+            Err(e) => return StudioResponse::err(400, &e),
+        };
+        let Some(plan) = townplan::generate(&planet, id) else {
+            return StudioResponse::err(404, "Поселение не найдено");
+        };
+        let style = Self::parse_style(q);
+        let mut res = StudioResponse::ok("image/svg+xml; charset=utf-8", render_town_svg(&plan, style).into_bytes());
+        if q.get("download").is_some_and(|v| v == "1") {
+            res.disposition = Some(format!(
+                "attachment; filename=\"town_{}_{}_{}.svg\"",
+                sanitize_filename(&wkey.phys.seed),
+                id,
+                style.slug()
+            ));
+        }
+        res
     }
 
     fn handle_inspect(&self, q: &HashMap<String, String>) -> StudioResponse {

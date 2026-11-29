@@ -17,3 +17,4 @@ pub mod resources;
 pub mod rng;
 pub mod tectonic;
 pub mod toponymy;
+pub mod townplan;

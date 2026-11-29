@@ -338,6 +338,13 @@
     z-index: 50;
   }
   #modal-backdrop.open { display: flex; }
+  #town-view { position: fixed; inset: 0; z-index: 45; display: none; flex-direction: column; background: #16120d; }
+  #town-view.open { display: flex; }
+  #town-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 12px; }
+  #town-title { margin-right: auto; color: var(--muted); font-size: 13px; }
+  #town-stage { flex: 1; min-height: 0; overflow: hidden; cursor: grab; touch-action: none; }
+  #town-stage.drag { cursor: grabbing; }
+  #town-stage svg { width: 100%; height: 100%; display: block; user-select: none; }
   .modal-card {
     width: 520px; max-width: calc(100vw - 32px);
     max-height: calc(100vh - 32px); overflow-y: auto;
@@ -615,6 +622,19 @@
 </div>
 
 <!-- New World Modal -->
+<div id="town-view" role="dialog" aria-label="План поселения">
+  <div id="town-bar">
+    <span id="town-title">Колесо — приближение, перетаскивание — сдвиг. Улицы подписаны на крупном плане.</span>
+    <button id="town-zoom-out" class="btn-rect" title="Отдалить">−</button>
+    <button id="town-zoom-in" class="btn-rect" title="Приблизить">+</button>
+    <button id="town-fit" class="btn-rect">Весь план</button>
+    <button id="town-svg" class="btn-rect">SVG</button>
+    <button id="town-png" class="btn-rect">PNG</button>
+    <button id="town-close" class="btn-rect primary-soft">Закрыть (Esc)</button>
+  </div>
+  <div id="town-stage"></div>
+</div>
+
 <div id="modal-backdrop">
   <div class="modal-card">
     <div class="modal-head">
@@ -2142,8 +2162,192 @@ function reloadCurrent() {
   return loadWorld(state.world ? { view: () => saved } : {});
 }
 
-function openSettlementMapStub(settlement) {
-  showToast(`План поселения «${settlement.name}» (${settlement.tier}): градостроительная карта готовится к следующему обновлению`, 3200);
+// ── План поселения ──────────────────────────────────────────────────
+const town = { id: null, name: '', box: null, full: null, drag: null };
+
+function townUrl(extra) {
+  const p = worldParams();
+  p.set('settlement_id', town.id);
+  p.set('style', state.style);
+  if (extra) p.set('download', '1');
+  return `/api/town.svg?${p.toString()}`;
+}
+
+async function openTownPlan(id, name) {
+  if (id == null || id === '') return;
+  town.id = Number(id);
+  town.name = name || `Поселение ${id}`;
+  town.box = null;
+  $('town-stage').innerHTML = '';
+  $('town-view').classList.add('open');
+  showToast(`Строим план: ${town.name}…`, 1500);
+  const asked = town.id;
+  try {
+    const res = await fetch(townUrl(false));
+    if (!res.ok) throw new Error(await res.text());
+    const text = await res.text();
+    // Пока ждали, окно могли закрыть или открыть другое поселение.
+    if (asked !== town.id || !$('town-view').classList.contains('open')) return;
+    $('town-stage').innerHTML = text;
+    const svg = $('town-stage').querySelector('svg');
+    const vb = svg.viewBox.baseVal;
+    town.full = [vb.x, vb.y, vb.width, vb.height];
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    townFit();
+  } catch (err) {
+    closeTownPlan();
+    showToast(`Не удалось построить план: ${err.message}`, 4000);
+  }
+}
+
+function closeTownPlan() {
+  $('town-view').classList.remove('open');
+  $('town-stage').innerHTML = '';
+  town.id = null;
+  town.drag = null;
+}
+
+function townScale() {
+  const stage = $('town-stage');
+  return Math.min(stage.clientWidth / town.box[2], stage.clientHeight / town.box[3]);
+}
+
+// Подписи и значки не растут вместе с планом бесконечно: на экране у них есть потолок.
+function townCapSizes(svg, k) {
+  svg.querySelectorAll('g[clip-path] text').forEach((t) => {
+    if (t.closest('.town-mark')) return;
+    if (!t.dataset.size) {
+      t.dataset.size = t.getAttribute('font-size');
+      t.dataset.spacing = t.getAttribute('letter-spacing') || '';
+    }
+    const base = Number(t.dataset.size);
+    const f = Math.min(1, (t.dataset.spacing ? 22 : 15) / (base * k));
+    t.setAttribute('font-size', (base * f).toFixed(2));
+    if (t.hasAttribute('stroke-width')) t.setAttribute('stroke-width', (base * f * 0.28).toFixed(2));
+    if (t.dataset.spacing) t.setAttribute('letter-spacing', (t.dataset.spacing * f).toFixed(2));
+  });
+  svg.querySelectorAll('.town-mark').forEach((g) => {
+    const c = g.querySelector('circle');
+    const [x, y, r] = ['cx', 'cy', 'r'].map((a) => Number(c.getAttribute(a)));
+    const f = Math.min(1, 14 / (r * k));
+    g.setAttribute('transform', `translate(${x} ${y}) scale(${f.toFixed(3)}) translate(${-x} ${-y})`);
+  });
+}
+
+function townApply() {
+  const svg = $('town-stage').querySelector('svg');
+  if (!svg || !town.box) return;
+  svg.setAttribute('viewBox', town.box.join(' '));
+  // Мелкие подписи показываются, только когда их можно прочесть.
+  const k = townScale();
+  svg.querySelectorAll('.lod1, .lod2').forEach((g) => {
+    const t = g.querySelector('text');
+    g.style.display = t && Number(t.dataset.size || t.getAttribute('font-size')) * k >= 7 ? '' : 'none';
+  });
+  townCapSizes(svg, k);
+}
+
+function townFit() {
+  town.box = town.full.slice();
+  townApply();
+}
+
+// Приближение вокруг точки экрана (по умолчанию — центра).
+function townZoom(factor, clientX, clientY) {
+  if (!town.box) return;
+  const r = $('town-stage').getBoundingClientRect();
+  const k = townScale();
+  const [x, y, w, h] = town.box;
+  const px = (clientX ?? r.left + r.width / 2) - r.left - r.width / 2;
+  const py = (clientY ?? r.top + r.height / 2) - r.top - r.height / 2;
+  const at = [x + w / 2 + px / k, y + h / 2 + py / k];
+  const nw = Math.max(town.full[2] / 14, Math.min(town.full[2] * 1.15, w / factor));
+  const f = nw / w;
+  town.box = [at[0] + (x - at[0]) * f, at[1] + (y - at[1]) * f, w * f, h * f];
+  townClamp();
+  townApply();
+}
+
+// Центр окна не уходит дальше краёв листа.
+function townClamp() {
+  const [fx, fy, fw, fh] = town.full;
+  const [x, y, w, h] = town.box;
+  town.box[0] = Math.max(fx, Math.min(fx + fw, x + w / 2)) - w / 2;
+  town.box[1] = Math.max(fy, Math.min(fy + fh, y + h / 2)) - h / 2;
+}
+
+const townFileName = (ext) => `town_${town.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}_${state.style}.${ext}`;
+
+async function townSavePng() {
+  const svg = $('town-stage').querySelector('svg');
+  if (!svg || !town.full) return;
+  const clone = svg.cloneNode(true);
+  const [, , w, h] = town.full;
+  const width = 4000;
+  const height = Math.round(width * h / w);
+  clone.setAttribute('viewBox', town.full.join(' '));
+  clone.setAttribute('width', width);
+  clone.setAttribute('height', height);
+  clone.querySelectorAll('.lod1, .lod2').forEach((g) => { g.style.display = ''; });
+  townCapSizes(clone, 0);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' }));
+  try {
+    const img = new Image();
+    await new Promise((ok, fail) => { img.onload = ok; img.onerror = () => fail(new Error('рендер')); img.src = url; });
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+    saveBase64(canvas.toDataURL('image/png').split(',')[1], 'image/png', townFileName('png'));
+  } catch (err) {
+    showToast('Не удалось сохранить PNG — сохраните SVG', 3500);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function initTownView() {
+  const stage = $('town-stage');
+  $('town-close').onclick = closeTownPlan;
+  $('town-zoom-in').onclick = () => townZoom(1.5);
+  $('town-zoom-out').onclick = () => townZoom(1 / 1.5);
+  $('town-fit').onclick = () => { if (town.full) townFit(); };
+  $('town-svg').onclick = () => triggerDownload(townUrl(true), townFileName('svg'));
+  $('town-png').onclick = townSavePng;
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    townZoom(Math.exp(-e.deltaY * 0.0016), e.clientX, e.clientY);
+  }, { passive: false });
+  stage.addEventListener('pointerdown', (e) => {
+    if (!town.box) return;
+    town.drag = [e.clientX, e.clientY];
+    stage.setPointerCapture(e.pointerId);
+    stage.classList.add('drag');
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!town.drag) return;
+    const k = townScale();
+    town.box[0] -= (e.clientX - town.drag[0]) / k;
+    town.box[1] -= (e.clientY - town.drag[1]) / k;
+    town.drag = [e.clientX, e.clientY];
+    townClamp();
+    $('town-stage').querySelector('svg').setAttribute('viewBox', town.box.join(' '));
+  });
+  const release = () => { town.drag = null; stage.classList.remove('drag'); };
+  stage.addEventListener('pointerup', release);
+  stage.addEventListener('pointercancel', release);
+  stage.addEventListener('dblclick', (e) => townZoom(2, e.clientX, e.clientY));
+  window.addEventListener('resize', () => { if (town.id != null) townApply(); });
+  // Пока план открыт, клавиши карты не действуют.
+  window.addEventListener('keydown', (e) => {
+    if (!$('town-view').classList.contains('open')) return;
+    e.stopImmediatePropagation();
+    if (e.key === 'Escape') closeTownPlan();
+    else if (e.key === '+' || e.key === '=') townZoom(1.4);
+    else if (e.key === '-') townZoom(1 / 1.4);
+    else if (e.key === '0') townFit();
+  }, true);
 }
 
 async function renderInspectCard(info, site) {
@@ -2209,7 +2413,7 @@ async function renderInspectCard(info, site) {
       <button id="btn-open-settlement" class="btn-rect primary-soft">Открыть карту поселения</button>
       <button id="btn-zoom-settlement" class="btn-rect">Приблизить</button>
     `;
-    $('btn-open-settlement').addEventListener('click', () => openSettlementMapStub(st));
+    $('btn-open-settlement').addEventListener('click', () => openTownPlan(info.settlement.id, st.name));
     $('btn-zoom-settlement').addEventListener('click', () => focusOn(st.lat, st.lon, 12));
     $('inspect-res-summary').textContent = 'Ресурсная корзина поселения';
   } else {
@@ -2713,6 +2917,7 @@ function wireEvents() {
   $('tool-road').onclick = () => setTool('road');
   $('tool-marker').onclick = () => setTool('marker');
   $('tool-terrain').onclick = () => setTool('terrain');
+  initTownView();
   $('btn-inspect-close').onclick = () => {
     $('inspect-card').classList.remove('open');
     state.inspectPoint = null;
@@ -2836,7 +3041,15 @@ function wireEvents() {
   }, { passive: false });
 
   vp.addEventListener('dblclick', (e) => {
-    if (state.tool !== 'inspect' || e.target.closest('.settlement-icon, .site-icon, .dep')) return;
+    if (state.tool !== 'inspect') return;
+    // Поверх значка может лежать метка выбора, поэтому смотрим всю стопку под курсором.
+    const icon = document.elementsFromPoint(e.clientX, e.clientY)
+      .map((el) => el.closest('.settlement-icon')).find(Boolean);
+    if (icon) {
+      openTownPlan(icon.dataset.id, icon.dataset.name || $('inspect-title').textContent);
+      return;
+    }
+    if (e.target.closest('.site-icon, .dep')) return;
     const r = vp.getBoundingClientRect();
     zoomAt(e.clientX - r.left, e.clientY - r.top, 2);
   });
