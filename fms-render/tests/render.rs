@@ -222,3 +222,28 @@ fn render_safe_on_small_512k_thread_stack() {
         .expect("spawn 512K stack thread");
     handle.join().expect("512K stack thread completed without overflow");
 }
+
+#[test]
+fn catastrophes_are_drawn_on_the_ground_not_as_icons() {
+    let mut options = PlanetOptions::new("scars");
+    options.tectonic.w = 180;
+    options.features.catastrophes = [1; 6];
+    options.features.anomalies = [1, 0, 0, 0, 0, 0];
+    let planet = planet::generate_with_options(&options).expect("planet");
+    let pack = AssetPack::load_default_or_empty();
+    for style in fms_render::Style::ALL {
+        let out = fms_render::render_world(&planet, "scars", style).expect("render");
+        let svg = out.to_svg_standalone(&pack);
+        assert!(svg.contains(r#"<g id="layer-scars""#));
+        for kind in ["meteor", "eruption", "sinking", "drought", "wildfire", "plague"] {
+            assert!(svg.contains(&format!(r#"<g class="scar" data-kind="{kind}""#)), "{kind}: нет рисунка");
+        }
+        // Значки остаются только у руин и аномалий.
+        for line in svg.lines().filter(|l| l.contains(r#"class="site-icon""#)) {
+            for kind in ["meteor", "eruption", "sinking", "drought", "wildfire", "plague"] {
+                assert!(!line.contains(&format!(r#"data-kind="{kind}""#)), "{kind}: остался значок");
+            }
+        }
+        assert!(svg.contains(r#"data-kind="crystal""#));
+    }
+}

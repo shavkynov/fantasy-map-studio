@@ -2190,12 +2190,12 @@ fn build_inspect_json(
     out.push_str(",\"wild_reason\":");
     push_json_str(&mut out, wild_reason);
     // Аномалии и следы катастроф, в зоне которых лежит точка.
-    let zones: Vec<&str> = fms_core::features::features_at_point(&planet.grid, &planet.features, u_pt, &planet.seed)
+    let zones: Vec<String> = fms_core::features::features_at_point(&planet.grid, &planet.features, u_pt, &planet.seed)
         .into_iter()
-        .map(|f| f.name.as_str())
+        .map(|f| format!("{} — {}", f.name, f.kind.description()))
         .collect();
     out.push_str(",\"zones\":");
-    push_json_str(&mut out, &zones.join(", "));
+    push_json_str(&mut out, &zones.join("; "));
     out.push_str(",\"nearby_resources\":");
     push_json_str(&mut out, &nearby);
     out.push_str(",\"nearest_wild_site\":");

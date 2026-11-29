@@ -59,6 +59,7 @@ API `planet.rs`:
 - `lib.rs`: `render_world(planet,seed,style)`, `render_region(planet,reg,reg_opt,seed,style)`, `*_with_options` (`RenderOptions {style,target_width,title}`); `RenderOutput::{to_png_bytes,to_base_png_bytes,write_png,to_svg_standalone,to_svg_with_image_href,write_svg_standalone}`.
 - `classic.rs` — **весь фактический рендер**: `render_classic_world`, `render_classic_region`, `compose_scene` (растр + все SVG-слои), `render_classic_svg` (обёртка), `theme_of(Style) -> ClassicTheme` (палитры), `paint_base_raster`, `place_features` (горы/леса), `trace_river_polylines`/`trace_region_rivers`, `build_world_roads`/`build_region_roads`, `border_lines`, `realm_label_paths`.
 - `icons.rs`: значки поселений, временных стоянок (`WildSiteKind`), руин, аномалий, катастроф — одно описание для растра и SVG.
+- `scars.rs`: следы катастроф на местности вместо значков (`build` → `Prim` → растр и SVG `layer-scars`, `g.scar`); у катастроф нет ни значка, ни пунктирной зоны.
 - `terrain.rs`: `Style`, `RenderOptions`, `OverlayModel` и пины (`SettlementPin`, `WildSitePin`, `DepositPin`, `PoiPin`, `WaterfallPin`, `MapLabel`, `OverlayRoute`), `choose_region_window`, `trace_ocean_currents`. SVG-слои лежат строкой в `OverlayModel.classic_svg_layers`.
 - `proj.rs` — **проекция Паттерсона**: `patterson_y`, `patterson_phi` (обратная), `find_optimal_seam_lon` (разрез по океану), `WorldProj::{fit,project,inverse}`; регион: `RegionProj::{new,project_cell,project_lat_lon,inverse}`. Дубликат прямой формулы в JS: `pattersonY`, `worldGeoToSvg` в `web/index.html` — менять синхронно.
 - `svg.rs` — тонкий делегат в `classic::render_classic_svg`. `png.rs` — свой кодек PNG + `base64_encode`.
@@ -66,7 +67,7 @@ API `planet.rs`:
 
 Стили (`Style::ALL`): `Sepia` (slug `sepia`, дефолт), `Ink` (`ink`, ч/б), `Color` (`color`). `from_slug` принимает и алиасы.
 
-SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`, `layer-ice`, `layer-rivers`, `layer-roads`, `layer-coast`, `layer-relief`, `layer-forests`, `layer-currents`, `layer-routes`, `layer-borders`, `layer-settlements`, `layer-wildsites`, `layer-features`, `layer-pois`, `layer-deposits`, `layer-labels`, `layer-frame`, `layer-legend`.
+SVG: `layer-base` (растр PNG), далее группы `layer-water-detail`, `layer-ice`, `layer-rivers`, `layer-roads`, `layer-coast`, `layer-relief`, `layer-forests`, `layer-currents`, `layer-routes`, `layer-borders`, `layer-scars`, `layer-settlements`, `layer-wildsites`, `layer-features`, `layer-pois`, `layer-deposits`, `layer-labels`, `layer-frame`, `layer-legend`.
 Порядок в `compose_scene` значим; изменения слоя обычно нужны и в растре (`flat_rgb`), и в SVG.
 
 ## fms-studio (`fms-studio/`)

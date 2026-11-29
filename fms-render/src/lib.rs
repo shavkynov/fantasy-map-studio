@@ -7,6 +7,7 @@ pub mod classic;
 mod icons;
 pub mod png;
 pub mod proj;
+mod scars;
 pub mod svg;
 pub mod terrain;
 pub mod tiles;

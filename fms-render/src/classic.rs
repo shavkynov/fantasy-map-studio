@@ -14,6 +14,7 @@ use crate::RenderOutput;
 use fms_core::catalog::{Category, CATALOG};
 use fms_core::biomes::Biome;
 use crate::icons;
+use crate::scars;
 use fms_core::features::FeatureKind;
 use fms_core::civilization::{RouteKind, SettlementRole, SettlementTier, WildSiteKind};
 use fms_core::geography::LandmassKind;
@@ -3069,7 +3070,7 @@ fn legend_kinds(settlements: &[SettlementPin], wild_sites: &[WildSitePin], featu
         .filter(|(k, _)| {
             settlements.iter().any(|s| s.kind == *k)
                 || wild_sites.iter().any(|s| s.kind == *k)
-                || features.iter().any(|f| f.kind == *k)
+                || features.iter().any(|f| f.kind == *k && scars::catastrophe_of(f.kind).is_none())
         })
         .collect()
 }
@@ -4148,6 +4149,37 @@ fn compose_scene(
     }
     let _ = writeln!(svg, "</g>");
 
+    // Следы катастроф прямо на местности (под значками и подписями).
+    let _ = writeln!(svg, r#"<g id="layer-scars" clip-path="url(#fmsFrameClip)" stroke-linecap="round" stroke-linejoin="round" pointer-events="none">"#);
+    {
+        let inks = scars::Inks { is_color: th.is_color, ink: th.ink, paper: th.paper };
+        let on_land = |p: [f64; 2]| {
+            if p[0] < fx || p[1] < fy || p[0] >= fx + fw || p[1] >= fy + fh {
+                return false;
+            }
+            let gx = (((p[0] - fx) / grid.sx).round() as usize).min(grid.gw - 1);
+            let gy = (((p[1] - fy) / grid.sy).round() as usize).min(grid.gh - 1);
+            land_mask[(p[1] as usize).min(h - 1) * w + (p[0] as usize).min(w - 1)] != 0 && grid.lake[gy * grid.gw + gx] == 0
+        };
+        for f in features {
+            let prims = scars::build(f, k, &inks, &on_land);
+            if prims.is_empty() {
+                continue;
+            }
+            for prim in &prims {
+                match prim {
+                    scars::Prim::Fill(pts, col, a) => cv.fill_poly(pts, *col, *a),
+                    scars::Prim::Line(pts, col, width, a) => cv.stroke_poly(pts, false, *col, *width, *a),
+                    scars::Prim::Dot(p, r, col, a) => cv.fill_circle(p[0], p[1], *r, *col, *a),
+                }
+            }
+            let _ = writeln!(svg, r#"  <g class="scar" data-kind="{}"><title>{}</title>"#, f.kind, xml_escape(&f.name));
+            scars::to_svg(&mut svg, &prims);
+            let _ = writeln!(svg, "  </g>");
+        }
+    }
+    let _ = writeln!(svg, "</g>");
+
     // 10. Значки городов и важных точек
     let _ = writeln!(svg, r#"<g id="layer-settlements" clip-path="url(#fmsFrameClip)" stroke-linecap="round" stroke-linejoin="round">"#);
     let mut occupied: Vec<Rect> = Vec::new();
@@ -4209,7 +4241,8 @@ fn compose_scene(
 
     // 10a'. Руины, аномалии и следы катастроф с зонами влияния
     let _ = writeln!(svg, r#"<g id="layer-features" clip-path="url(#fmsFrameClip)" stroke-linecap="round" stroke-linejoin="round">"#);
-    for f in features {
+    // Катастрофы нарисованы на местности — пунктир и значок им не нужны.
+    for f in features.iter().filter(|f| scars::catastrophe_of(f.kind).is_none()) {
         let (col, col_hex) = feature_color(&th, f.kind);
         for part in &f.zone {
             let mut batch = PathBatch::default();
@@ -4222,7 +4255,7 @@ fn compose_scene(
             );
         }
     }
-    for f in features {
+    for f in features.iter().filter(|f| scars::catastrophe_of(f.kind).is_none()) {
         let (x, y) = (f.x, f.y);
         if x < fx + 6.0 || x > fx + fw - 6.0 || y < fy + 6.0 || y > fy + fh - 6.0 {
             continue;
@@ -4362,9 +4395,12 @@ fn compose_scene(
     // Названия особенностей важнее названий временных поселений.
     for f in features {
         let fs = if f.kind == "ruins" { 8.4 * k } else { 10.0 * k };
-        let off = 10.0 * k;
+        let catastrophe = scars::catastrophe_of(f.kind).is_some();
+        // У катастрофы подпись ставится по краю рисунка, чтобы не закрывать его.
+        let off = if catastrophe { scars::radius(f) * 0.95 } else { 10.0 * k };
         let cands = [
             (f.x, f.y + off + fs * 0.5, 2u8, "middle"),
+            (f.x, f.y - off - fs * 0.5, 2u8, "middle"),
             (f.x + off, f.y, 0u8, "start"),
             (f.x - off, f.y, 1u8, "end"),
         ];
@@ -4375,7 +4411,7 @@ fn compose_scene(
                 let _ = writeln!(
                     svg,
                     r#"  <text x="{cx:.1}" y="{:.1}" data-ax="{:.1}" data-ay="{:.1}" text-anchor="{anchor}" font-size="{fs:.1}" font-style="italic" fill="{}" stroke="{halo_ink_col}" stroke-width="{:.2}">{}</text>"#,
-                    cy + fs * 0.33, f.x, f.y, feature_color(&th, f.kind).1, fs * 0.28, xml_escape(&f.name)
+                    cy + fs * 0.33, if catastrophe { cx } else { f.x }, if catastrophe { cy } else { f.y }, feature_color(&th, f.kind).1, fs * 0.28, xml_escape(&f.name)
                 );
                 break;
             }

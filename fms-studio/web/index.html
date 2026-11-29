@@ -546,7 +546,7 @@
         <label class="chk"><input type="checkbox" data-layer="layer-routes" checked />Морские пути</label>
         <label class="chk"><input type="checkbox" data-layer="layer-settlements" checked />Поселения</label>
         <label class="chk"><input type="checkbox" data-layer="layer-wildsites" checked />Лагеря и промыслы</label>
-        <label class="chk"><input type="checkbox" data-layer="layer-features" checked />Руины и аномалии</label>
+        <label class="chk"><input type="checkbox" data-layer="layer-features" checked />Руины, аномалии, катастрофы</label>
         <label class="chk"><input type="checkbox" data-layer="layer-pois" />Важные места</label>
         <label class="chk"><input type="checkbox" data-layer="layer-deposits" />Месторождения</label>
         <label class="chk"><input type="checkbox" data-layer="layer-currents" />Течения</label>
@@ -1170,7 +1170,7 @@ function keepSymbolSize() {
     el.setAttribute('transform', `translate(${ax} ${ay}) scale(${f}) translate(${-ax} ${-ay})`);
   });
   const lines = ['#layer-roads path:not(.bridge)', '#layer-routes path', '#layer-borders path', '#layer-custom-roads path',
-    '#layer-features path.zone'];
+    '#layer-features path.zone', '#layer-scars path[stroke]'];
   for (const selector of lines) {
     svg.querySelectorAll(selector).forEach((el) => {
       for (const attr of ['stroke-width', 'stroke-dasharray']) {
@@ -1223,6 +1223,9 @@ function applyLayerToggles() {
   document.querySelectorAll('input[data-layer]').forEach((cb) => {
     const el = svg.getElementById(cb.dataset.layer);
     if (el) el.style.display = cb.checked ? '' : 'none';
+    // Следы катастроф лежат отдельным слоем под значками.
+    const scars = cb.dataset.layer === 'layer-features' && svg.getElementById('layer-scars');
+    if (scars) scars.style.display = cb.checked ? '' : 'none';
   });
   $('btn-legend-quick').classList.toggle('active', $('chk-legend').checked);
   updateLegendPanel();
