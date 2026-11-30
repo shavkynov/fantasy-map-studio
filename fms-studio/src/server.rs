@@ -15,6 +15,7 @@ use fms_core::planet::{self, Planet, PlanetOptions};
 use fms_core::region::{self, route_region_road, Region, RegionOptions};
 use fms_render::proj::find_optimal_seam_lon;
 use fms_render::town::render_town_svg;
+use fms_render::villages::{place_villages, village_plan, Village, VILLAGE_ID_BASE};
 use fms_render::{
     choose_region_window, render_region_with_options, render_world_with_options, AssetPack,
     RegionProj, RenderOptions, RenderOutput, Style, WorldProj,
@@ -287,6 +288,8 @@ struct StudioCache {
     tile_prep_lru: VecDeque<PhysWorldKey>,
     tiles: HashMap<TileKey, Arc<Vec<u8>>>,
     tile_lru: VecDeque<TileKey>,
+    villages: HashMap<WorldKey, Arc<Vec<Village>>>,
+    village_lru: VecDeque<WorldKey>,
 }
 
 impl StudioCache {
@@ -300,6 +303,8 @@ impl StudioCache {
             world_lru: VecDeque::new(),
             region_renders: HashMap::new(),
             region_lru: VecDeque::new(),
+            villages: HashMap::new(),
+            village_lru: VecDeque::new(),
             tile_preps: HashMap::new(),
             tile_prep_lru: VecDeque::new(),
             tiles: HashMap::new(),
@@ -713,6 +718,7 @@ impl StudioApp {
             },
             "/api/resources" => StudioResponse::json(build_resources_json()),
             "/api/town.svg" => self.handle_town(q),
+            "/api/villages" => self.handle_villages(q),
             "/api/world" => match self.get_or_render_world(q) {
                 Ok((wkey, planet, cached, qs)) => StudioResponse::json(build_world_json(&wkey, &planet, &cached, &qs)),
                 Err(e) => StudioResponse::err(400, &e),
@@ -921,6 +927,34 @@ impl StudioApp {
         }
     }
 
+    fn get_or_place_villages(&self, wkey: &WorldKey, planet: &Planet) -> Result<Arc<Vec<Village>>, String> {
+        {
+            let mut guard = self.cache.lock().map_err(|_| "cache poisoned".to_string())?;
+            if let Some(v) = guard.villages.get(wkey).cloned() {
+                StudioCache::touch_lru(&mut guard.village_lru, wkey);
+                return Ok(v);
+            }
+        }
+        let prep = self.get_or_build_tile_prep(&wkey.phys, planet)?;
+        let list = Arc::new(place_villages(planet, &prep));
+        let mut guard = self.cache.lock().map_err(|_| "cache poisoned".to_string())?;
+        let cache = &mut *guard;
+        StudioCache::insert_bounded(&mut cache.villages, &mut cache.village_lru, wkey.clone(), Arc::clone(&list), 6);
+        Ok(list)
+    }
+
+    /// Деревни мира: их показывают только на крупном плане.
+    fn handle_villages(&self, q: &HashMap<String, String>) -> StudioResponse {
+        let (wkey, popt) = Self::parse_world_opts(q);
+        let list = self
+            .get_or_build_planet(&wkey, &popt)
+            .and_then(|planet| Ok((self.get_or_place_villages(&wkey, &planet)?, planet)));
+        match list {
+            Ok((villages, planet)) => StudioResponse::json(build_villages_json(&planet, &villages)),
+            Err(e) => StudioResponse::err(400, &e),
+        }
+    }
+
     /// План поселения: `settlement_id` и обычные параметры мира; `download=1` — файлом.
     fn handle_town(&self, q: &HashMap<String, String>) -> StudioResponse {
         let Some(id) = q.get("settlement_id").and_then(|s| s.parse::<u32>().ok()) else {
@@ -931,7 +965,15 @@ impl StudioApp {
             Ok(p) => p,
             Err(e) => return StudioResponse::err(400, &e),
         };
-        let Some(plan) = townplan::generate(&planet, id) else {
+        let plan = if id >= VILLAGE_ID_BASE {
+            match self.get_or_place_villages(&wkey, &planet) {
+                Ok(list) => list.iter().find(|v| v.id == id).and_then(|v| village_plan(&planet, v)),
+                Err(e) => return StudioResponse::err(400, &e),
+            }
+        } else {
+            townplan::generate(&planet, id)
+        };
+        let Some(plan) = plan else {
             return StudioResponse::err(404, "Поселение не найдено");
         };
         let style = Self::parse_style(q);
@@ -1908,6 +1950,39 @@ fn settlement_role_name(r: SettlementRole) -> &'static str {
 
 /// Радиус, в котором ресурсы перечисляются в карточке точки.
 const NEARBY_KM: f64 = 400.0;
+
+fn build_villages_json(planet: &Planet, villages: &[Village]) -> String {
+    let mut out = String::from("{\"villages\":[");
+    for (n, v) in villages.iter().enumerate() {
+        if n > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"id\":{},\"lat\":{:.5},\"lon\":{:.5},\"parent_km\":{:.0},\"population\":{},\"name\":",
+            v.id, v.lat, v.lon, v.parent_km, v.population
+        );
+        push_json_str(&mut out, &v.name);
+        out.push_str(",\"kind\":");
+        push_json_str(&mut out, v.kind.name());
+        out.push_str(",\"parent\":");
+        push_json_str(&mut out, &v.parent_name);
+        out.push_str(",\"river\":");
+        push_json_str(&mut out, v.river_name.as_deref().unwrap_or(""));
+        let realm = planet
+            .civilization
+            .settlements
+            .iter()
+            .find(|s| s.id == v.parent_id)
+            .and_then(|s| planet.civilization.realms.get(s.realm_id as usize))
+            .map_or("", |r| r.name.as_str());
+        out.push_str(",\"realm\":");
+        push_json_str(&mut out, realm);
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
 
 /// Каталог ресурсов для формы генерации и фильтра на карте.
 fn build_resources_json() -> String {

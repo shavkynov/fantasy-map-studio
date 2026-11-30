@@ -275,24 +275,28 @@ fn resample(line: &[P], step: f64) -> Vec<P> {
 
 // ── Местность из карты мира ─────────────────────────────────────────
 
-struct Road {
-    angle: f64,
-    to: String,
-    sea: bool,
+/// Дорога, выходящая из поселения: направление (радианы в осях плана) и куда ведёт.
+pub struct Road {
+    pub angle: f64,
+    pub to: String,
+    pub sea: bool,
 }
 
-struct Site {
+/// Местность вокруг поселения. Направления — в осях плана (восток, юг).
+pub struct Site {
     /// Направление на море или озеро.
-    coast: Option<P>,
-    lake: bool,
+    pub coast: Option<P>,
+    pub lake: bool,
     /// Направление течения реки.
-    river: Option<P>,
-    river_name: Option<String>,
-    roads: Vec<Road>,
-    hilly: bool,
-    biome: Biome,
-    cold: bool,
-    dry: bool,
+    pub river: Option<P>,
+    /// Направление от поселения на русло; без него сторона выбирается случайно.
+    pub river_side: Option<P>,
+    pub river_name: Option<String>,
+    pub roads: Vec<Road>,
+    pub hilly: bool,
+    pub biome: Biome,
+    pub cold: bool,
+    pub dry: bool,
 }
 
 /// Вектор от клетки `a` к клетке `b` в осях плана (восток, юг).
@@ -405,6 +409,7 @@ fn survey(planet: &Planet, st: &Settlement) -> Site {
         coast,
         lake: lakes > seas,
         river,
+        river_side: None,
         river_name,
         roads,
         hilly: hi - lo > 0.5 || planet.erosion.elevation_km[st.cell] > 1.4,
@@ -572,7 +577,11 @@ fn text_angle(a: P, b: P) -> f64 {
 /// Строит план поселения `id`. `None`, если такого поселения нет.
 pub fn generate(planet: &Planet, id: u32) -> Option<TownPlan> {
     let st = planet.civilization.settlements.iter().find(|s| s.id == id)?;
-    let site = survey(planet, st);
+    Some(generate_at(planet, st, survey(planet, st), None))
+}
+
+/// План по заранее известной местности; `people` задаёт число жителей явно.
+pub fn generate_at(planet: &Planet, st: &Settlement, site: Site, people_known: Option<u32>) -> TownPlan {
     let sp = spec(st.tier);
     let mut rng = Rng::sub(&planet.seed, &format!("town|{}|{}", st.cell, st.name));
     let big = st.tier >= SettlementTier::City;
@@ -600,7 +609,8 @@ pub fn generate(planet: &Planet, id: u32) -> Option<TownPlan> {
             SettlementTier::Metropolis => 62.0,
             SettlementTier::Capital => 84.0,
         };
-        let side = if rng.next() < 0.5 { 1.0 } else { -1.0 };
+        let random = if rng.next() < 0.5 { 1.0 } else { -1.0 };
+        let side = site.river_side.map_or(random, |to| if dot(to, [-d[1], d[0]]) < 0.0 { -1.0 } else { 1.0 });
         water.river = Some((d, side * r * 0.3, width));
     }
     if st.role == SettlementRole::OasisTown && water.coast.is_none() && water.river.is_none() {
@@ -627,7 +637,7 @@ pub fn generate(planet: &Planet, id: u32) -> Option<TownPlan> {
     let (lo, hi) = sp.population;
     let t = (st.population_score as f64 / 100.0).clamp(0.0, 1.0);
     let people = lo + (hi - lo) * (0.65 * t + 0.35 * rng.next());
-    plan.population = ((people / 50.0).round() * 50.0) as u32;
+    plan.population = people_known.unwrap_or(((people / 50.0).round() * 50.0) as u32);
 
     // ── Радиальные улицы: сначала настоящие дороги, затем заполняем промежутки.
     let mut radials: Vec<Radial> = Vec::new();
@@ -670,7 +680,8 @@ pub fn generate(planet: &Planet, id: u32) -> Option<TownPlan> {
         let i = (0..n).max_by(|&a, &b| {
             let (ga, gb) = (if n == 1 { TAU } else { gap(a) }, if n == 1 { TAU } else { gap(b) });
             ga.total_cmp(&gb)
-        })?;
+        })
+        .unwrap_or(0);
         let g = if n == 1 { TAU } else { gap(i) };
         let angle = (radials[i].angle + g * rng.range(0.42, 0.58)).rem_euclid(TAU);
         // Не все переулки доходят до самого центра.
@@ -797,7 +808,12 @@ pub fn generate(planet: &Planet, id: u32) -> Option<TownPlan> {
         want("Дом старосты", (0, 0), None, false);
         want("Кузница", (1, 1), gate_dir, false);
     }
+    // У деревни свой скромный набор построек.
     match st.role {
+        SettlementRole::Port if st.tier == SettlementTier::Village && sea_dir.is_some() => want("Лодочный двор", (1, last), sea_dir, false),
+        SettlementRole::RiverHub if st.tier == SettlementTier::Village && river_dir.is_some() => want("Водяная мельница", (1, last), river_dir, false),
+        SettlementRole::MiningTown if st.tier == SettlementTier::Village => want("Рудный двор", (last, last), None, false),
+        _ if st.tier == SettlementTier::Village && st.role != SettlementRole::PassFortress => {}
         SettlementRole::PassFortress => want("Крепость на перевале", (inner, last), Some(high), false),
         SettlementRole::MiningTown => {
             want("Плавильни", (last, last), river_dir, false);
@@ -1415,7 +1431,7 @@ pub fn generate(planet: &Planet, id: u32) -> Option<TownPlan> {
     for (i, l) in plan.landmarks.iter_mut().enumerate() {
         l.number = i + 1;
     }
-    Some(plan)
+    plan
 }
 
 #[cfg(test)]

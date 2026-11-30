@@ -469,3 +469,33 @@ fn api_town_plan_grows_with_settlement_tier() {
         }
     }
 }
+
+#[test]
+fn villages_are_listed_and_have_plans() {
+    let app = StudioApp::new().expect("init studio app");
+    let mut q = HashMap::new();
+    for (k, v) in [("seed", "e"), ("w", "180"), ("civ_realms", "1"), ("civ_cities", "1"), ("civ_routes", "1")] {
+        q.insert(k.to_string(), v.to_string());
+    }
+    let res = app.handle_get("/api/villages", &q);
+    assert_eq!(res.status, 200);
+    let json = String::from_utf8(res.body).expect("utf8");
+    let count = json.matches("\"id\":").count();
+    assert!(count > 10, "деревень слишком мало: {count}");
+    // Каждый вид деревни строит свой план без ошибок.
+    for id in 100_000..100_000 + count {
+        q.insert("settlement_id".into(), id.to_string());
+        let plan = app.handle_get("/api/town.svg", &q);
+        assert_eq!(plan.status, 200, "нет плана деревни {id}");
+        let svg = String::from_utf8(plan.body).expect("utf8");
+        assert!(svg.contains("Деревня · ") && !svg.contains("NaN"), "план деревни {id}");
+    }
+    q.insert("settlement_id".into(), (100_000 + count).to_string());
+    assert_eq!(app.handle_get("/api/town.svg", &q).status, 404);
+    // Без поселений нет и деревень.
+    q.insert("civ_cities".into(), "0".into());
+    q.insert("civ_realms".into(), "0".into());
+    q.insert("civ_routes".into(), "0".into());
+    let empty = app.handle_get("/api/villages", &q);
+    assert_eq!(String::from_utf8(empty.body).expect("utf8"), "{\"villages\":[]}");
+}

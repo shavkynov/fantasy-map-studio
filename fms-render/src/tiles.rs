@@ -7,6 +7,7 @@ use crate::classic::{biome_tint, classic_biome_code, hyps_color, theme_of, Class
 use crate::png::encode_png_rgb;
 use crate::proj::WorldProj;
 use crate::terrain::{plains_shift_km, Style};
+use fms_core::hydrology::River;
 use fms_core::planet::Planet;
 use fms_core::rng::{Noise, Rng};
 
@@ -26,7 +27,7 @@ pub struct TilePrep {
     shift: f64,
     /// Знаковая «суша/вода» по ячейкам: плавный нулевой уровень даёт берег без ступенек.
     coast: Vec<f32>,
-    proj: WorldProj,
+    pub(crate) proj: WorldProj,
 }
 
 impl TilePrep {
@@ -50,7 +51,7 @@ impl TilePrep {
     }
 }
 
-struct Sampler<'a> {
+pub(crate) struct Sampler<'a> {
     planet: &'a Planet,
     noise: &'a Noise,
     shift: f64,
@@ -59,10 +60,10 @@ struct Sampler<'a> {
 }
 
 /// Четыре соседние ячейки сетки и их веса.
-type Corners = [(usize, f64); 4];
+pub(crate) type Corners = [(usize, f64); 4];
 
 impl<'a> Sampler<'a> {
-    fn from_prep(planet: &'a Planet, prep: &'a TilePrep, level: u32) -> Self {
+    pub(crate) fn from_prep(planet: &'a Planet, prep: &'a TilePrep, level: u32) -> Self {
         Self {
             planet,
             noise: &prep.noise,
@@ -72,7 +73,7 @@ impl<'a> Sampler<'a> {
         }
     }
 
-    fn corners(&self, lat: f64, lon: f64) -> Corners {
+    pub(crate) fn corners(&self, lat: f64, lon: f64) -> Corners {
         let (w, h) = (self.planet.grid.w, self.planet.grid.h);
         let x = (lon + 180.0).rem_euclid(360.0) / 360.0 * w as f64 - 0.5;
         let y = ((90.0 - lat) / 180.0 * h as f64 - 0.5).clamp(0.0, (h - 1) as f64);
@@ -102,7 +103,7 @@ impl<'a> Sampler<'a> {
     }
 
     /// `> 0` — суша.
-    fn land(&self, p: [f64; 3], c: &Corners) -> f64 {
+    pub(crate) fn land(&self, p: [f64; 3], c: &Corners) -> f64 {
         let mut v = 0.0;
         let mut ocean = 0.0;
         for &(i, wt) in c {
@@ -148,7 +149,7 @@ impl<'a> Sampler<'a> {
     }
 
     /// Высота в шкале классического рендера (0 — берег, ~1.8 — высочайшие вершины).
-    fn height(&self, p: [f64; 3], lat: f64, lon: f64) -> f64 {
+    pub(crate) fn height(&self, p: [f64; 3], lat: f64, lon: f64) -> f64 {
         let e = self.elevation(lat, lon);
         let e_rel = (e - self.shift).max(0.02);
         let rough = 0.05 + 0.12 * e_rel.min(1.5);
@@ -159,7 +160,7 @@ impl<'a> Sampler<'a> {
         c.iter().fold(c[0], |a, &b| if b.1 > a.1 { b } else { a }).0
     }
 
-    fn is_lake(&self, p: [f64; 3], c: &Corners) -> bool {
+    pub(crate) fn is_lake(&self, p: [f64; 3], c: &Corners) -> bool {
         let v: f64 = c.iter().map(|&(i, wt)| self.planet.hydrology.is_lake[i] as f64 * wt).sum();
         v > 0.0 && v + 0.35 * self.fbm(p, 90.0, self.octaves.min(7), 57.1) > 0.5
     }
@@ -190,7 +191,7 @@ impl Frame {
     }
 }
 
-fn sphere(lat: f64, lon: f64) -> [f64; 3] {
+pub(crate) fn sphere(lat: f64, lon: f64) -> [f64; 3] {
     let (a, o) = (lat.to_radians(), lon.to_radians());
     [a.cos() * o.cos(), a.cos() * o.sin(), a.sin()]
 }
@@ -458,6 +459,38 @@ fn water_color(th: &ClassicTheme, d: f64, lake: bool) -> [f64; 3] {
     mix(th.water_near, th.water_far, d / SHORE as f64)
 }
 
+/// Русло в единицах мирового холста — той же формы, что рисуется на тайлах.
+pub(crate) fn river_course(planet: &Planet, prep: &TilePrep, river: &River) -> Vec<[f64; 2]> {
+    let (gw, gh) = (planet.grid.w as f64, planet.grid.h as f64);
+    let pts: Vec<[f64; 2]> = river
+        .smoothed_pts
+        .iter()
+        .map(|p| prep.proj.project(90.0 - p[1] as f64 / gh * 180.0, (p[0] as f64 / gw - 0.5) * 360.0))
+        .collect();
+    let mut out = Vec::new();
+    for (i, seg) in pts.windows(2).enumerate() {
+        let (a, b) = (seg[0], seg[1]);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if len > 60.0 {
+            continue;
+        }
+        let steps = (len * 6.0).ceil().max(1.0) as usize;
+        for st in 0..=steps {
+            let t = st as f64 / steps as f64;
+            let wob = meander(&prep.noise, river.id, i, t, len);
+            let (nx, ny) = (-(b[1] - a[1]) / len.max(1e-6), (b[0] - a[0]) / len.max(1e-6));
+            out.push([a[0] + (b[0] - a[0]) * t + nx * wob, a[1] + (b[1] - a[1]) * t + ny * wob]);
+        }
+    }
+    out
+}
+
+/// Боковое смещение меандра на отрезке `i` в точке `t`, в тех же единицах, что `len`.
+fn meander(noise: &Noise, river_id: u32, i: usize, t: f64, len: f64) -> f64 {
+    let phase = (river_id as f64) * 13.1 + (i as f64 + t) * 2.7;
+    noise.fbm(phase, river_id as f64 * 0.7, 0.5, 4) * (t * std::f64::consts::PI).sin() * len * 0.45
+}
+
 fn draw_rivers(cv: &mut Canvas, s: &Sampler, frame: &Frame, th: &ClassicTheme, level: u32, ox: i64, oy: i64) {
     let planet = s.planet;
     let (gw, gh) = (planet.grid.w as f64, planet.grid.h as f64);
@@ -497,8 +530,7 @@ fn draw_rivers(cv: &mut Canvas, s: &Sampler, frame: &Frame, th: &ClassicTheme, l
             let mut prev = a;
             for st in 1..=steps {
                 let t = st as f64 / steps as f64;
-                let phase = (river.id as f64) * 13.1 + (i as f64 + t) * 2.7;
-                let wob = s.noise.fbm(phase, river.id as f64 * 0.7, 0.5, 4) * (t * std::f64::consts::PI).sin() * len * 0.45;
+                let wob = meander(s.noise, river.id, i, t, len);
                 let p = [a[0] + (b[0] - a[0]) * t + nx * wob, a[1] + (b[1] - a[1]) * t + ny * wob];
                 cv.line(prev, p, width, th.river_rgb, 0.9);
                 prev = p;

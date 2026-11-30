@@ -12,6 +12,7 @@ pub mod svg;
 pub mod terrain;
 pub mod tiles;
 pub mod town;
+pub mod villages;
 
 pub use assets::AssetPack;
 pub use proj::{RegionProj, WorldProj};

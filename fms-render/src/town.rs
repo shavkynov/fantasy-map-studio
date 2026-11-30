@@ -2,7 +2,7 @@
 //! Единицы SVG — метры плана, поэтому приближать можно без потери чёткости.
 
 use crate::terrain::Style;
-use fms_core::civilization::SettlementRole;
+use fms_core::civilization::{SettlementRole, SettlementTier};
 use fms_core::townplan::{AreaKind, DotKind, LabelKind, LineKind, TownPlan, P};
 use std::fmt::Write;
 
@@ -64,6 +64,16 @@ pub fn role_name(role: SettlementRole) -> &'static str {
         SettlementRole::OasisTown => "оазис",
         SettlementRole::MiningTown => "горняцкое поселение",
         SettlementRole::MarketTown => "торжище",
+    }
+}
+
+fn village_role(role: SettlementRole) -> &'static str {
+    match role {
+        SettlementRole::Port => "рыбацкая",
+        SettlementRole::RiverHub => "речная",
+        SettlementRole::OasisTown => "в оазисе",
+        SettlementRole::MiningTown => "горняцкая",
+        _ => "земледельческая",
     }
 }
 
@@ -289,7 +299,7 @@ pub fn render_town_svg(plan: &TownPlan, style: Style) -> String {
     let summary = format!(
         "{} · {} · около {} жителей · зданий на плане: {}",
         plan.tier.name(),
-        role_name(plan.role),
+        if plan.tier == SettlementTier::Village { village_role(plan.role) } else { role_name(plan.role) },
         thousands(plan.population),
         thousands(plan.buildings as u32)
     );

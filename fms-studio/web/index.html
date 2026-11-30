@@ -391,6 +391,12 @@
   .res-row.all { margin-top: 6px; color: var(--muted); }
   #res-filter { width: 100%; margin-top: 10px; padding: 5px 7px; }
   .site-icon:hover, .settlement-icon:hover { filter: brightness(1.18) drop-shadow(0 0 2px rgba(224,164,88,0.9)); }
+  /* Деревни видны только на крупном плане, их названия — ещё ближе. */
+  #layer-villages { visibility: hidden; opacity: 0; transition: opacity 0.25s ease, visibility 0.25s; cursor: pointer; }
+  #layer-villages text { display: none; }
+  svg.villages-on #layer-villages { visibility: visible; opacity: 1; }
+  svg.villages-named #layer-villages text { display: inline; }
+  .village-icon:hover { filter: brightness(1.18) drop-shadow(0 0 2px rgba(224,164,88,0.9)); }
   .modal-head {
     display: flex; align-items: center; justify-content: space-between;
     margin-bottom: 14px;
@@ -557,6 +563,7 @@
         <label class="chk"><input type="checkbox" data-layer="layer-roads" checked />Дороги</label>
         <label class="chk"><input type="checkbox" data-layer="layer-routes" checked />Морские пути</label>
         <label class="chk"><input type="checkbox" data-layer="layer-settlements" checked />Поселения</label>
+        <label class="chk"><input type="checkbox" data-layer="layer-villages" checked />Деревни (вблизи)</label>
         <label class="chk"><input type="checkbox" data-layer="layer-wildsites" checked />Лагеря и промыслы</label>
         <label class="chk"><input type="checkbox" data-layer="layer-features" checked />Руины, аномалии, катастрофы</label>
         <label class="chk"><input type="checkbox" data-layer="layer-pois" />Важные места</label>
@@ -976,6 +983,7 @@ function applyTransform() {
   settleTimer = setTimeout(() => { $('panzoom').style.willChange = ''; }, 200);
   $('panzoom').style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.scale})`;
   $('zoom-pct').textContent = Math.round(state.scale * 100) + '%';
+  syncVillages();
   keepSymbolSize();
   scheduleTiles();
 }
@@ -1095,6 +1103,79 @@ function flyTo(x, y, scale) {
   requestAnimationFrame(step);
 }
 
+// ---------- Деревни ----------
+const VILLAGE = { SHOW: 7, NAMES: 12 };
+const villages = { key: null, list: null, loading: null };
+
+function syncVillages() {
+  const svg = $('map-stage').querySelector('svg');
+  if (!svg || !state.world) return;
+  const on = state.scale >= VILLAGE.SHOW;
+  svg.classList.toggle('villages-on', on);
+  svg.classList.toggle('villages-named', state.scale >= VILLAGE.NAMES);
+  if (!on) return;
+  const key = worldParams().toString();
+  if (villages.key !== key) {
+    // Список считается по требованию, при первом приближении.
+    if (villages.loading === key) return;
+    villages.loading = key;
+    fetch('/api/villages?' + key)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('villages'))))
+      .then((data) => {
+        if (villages.loading !== key) return;
+        villages.key = key;
+        villages.list = data.villages;
+        villages.loading = null;
+        const live = $('map-stage').querySelector('#layer-villages');
+        if (live) live.remove();
+        syncVillages();
+        keepSymbolSize();
+      })
+      .catch(() => { villages.loading = null; });
+    return;
+  }
+  const old = svg.getElementById('layer-villages');
+  if (old && old.dataset.key === key) return;
+  if (old) old.remove();
+  drawVillages(svg, key);
+}
+
+function drawVillages(svg, key) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const make = (parent, tag, attrs) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    parent.appendChild(el);
+    return el;
+  };
+  const layer = document.createElementNS(ns, 'g');
+  layer.setAttribute('id', 'layer-villages');
+  layer.dataset.key = key;
+  for (const v of villages.list) {
+    const [x, y] = worldGeoToSvg(state.world.proj, v.lat, v.lon);
+    const g = make(layer, 'g', { class: 'village-icon' });
+    const about = [`${v.population} жителей`, `${v.parent_km} км до: ${v.parent}`];
+    if (v.river) about.push(v.river);
+    Object.assign(g.dataset, {
+      id: v.id, name: v.name, sub: v.kind, lat: v.lat, lon: v.lon, desc: about.join(' · '), realm: v.realm,
+    });
+    // Два домика: заметно мельче значка любого города.
+    const icon = make(g, 'g', {});
+    make(icon, 'circle', { cx: x, cy: y, r: 3.6, fill: 'transparent' });
+    make(icon, 'path', {
+      d: `M${x - 3} ${y + 1.8}v-2.4l1.7-1.7 1.7 1.7v2.4zM${x + 0.2} ${y + 1.8}v-1.9l1.4-1.4 1.4 1.4v1.9z`,
+      fill: '#4a3522', stroke: '#f6ecd4', 'stroke-width': 0.7, 'paint-order': 'stroke',
+    });
+    make(g, 'text', {
+      x, y: y + 7.4, 'text-anchor': 'middle', 'font-size': 5.2, 'font-style': 'italic',
+      'font-family': 'Georgia, serif', fill: '#2f2418', stroke: '#f6ecd4', 'stroke-width': 1.5, 'paint-order': 'stroke',
+    }).textContent = v.name;
+  }
+  svg.insertBefore(layer, svg.getElementById('layer-settlements'));
+  delete svg.dataset.symbolScale;
+  applyLayerToggles();
+}
+
 // ---------- Тайлы крупного плана ----------
 const TILE = { SIZE: 256, MAX_LEVEL: 7, FROM: 1.5 };
 let tileTimer = null;
@@ -1196,7 +1277,7 @@ function keepSymbolSize() {
   const key = f.toFixed(4);
   if (svg.dataset.symbolScale === key) return;
   svg.dataset.symbolScale = key;
-  const pointLayers = ['layer-settlements', 'layer-wildsites', 'layer-features', 'layer-pois', 'layer-deposits', 'layer-labels',
+  const pointLayers = ['layer-villages', 'layer-settlements', 'layer-wildsites', 'layer-features', 'layer-pois', 'layer-deposits', 'layer-labels',
     'layer-waypoint-targets', 'layer-inspect-pin', 'layer-custom-roads'];
   svg.querySelectorAll('#layer-roads path.bridge').forEach((el) => {
     if (el.dataset.t0 === undefined) el.dataset.t0 = '';
@@ -1235,7 +1316,7 @@ function keepSymbolSize() {
       }
       const { cx, cy, t0 } = el.dataset;
       // Значки при приближении крупнее подписей, иначе их трудно различить.
-      const k = el.matches('.settlement-icon, .site-icon, .dep') ? Math.min(1, f * 1.5) : f;
+      const k = el.matches('.village-icon, .settlement-icon, .site-icon, .dep') ? Math.min(1, f * 1.5) : f;
       el.setAttribute('transform', `${t0} translate(${cx} ${cy}) scale(${k}) translate(${-cx} ${-cy})`);
     }
   }
@@ -1935,6 +2016,8 @@ async function buildSelfContainedSvgXml(active) {
   const rivers = clone.querySelector('#layer-rivers');
   const roads = clone.querySelector('#layer-roads');
   if (rivers && roads) rivers.after(roads);
+  const hamlets = clone.querySelector('#layer-villages');
+  if (hamlets) hamlets.remove();
   clone.querySelectorAll('[data-t0]').forEach((el) => el.setAttribute('transform', el.dataset.t0));
   clone.querySelectorAll('[data-w0], [data-d0]').forEach((el) => {
     if (el.dataset.w0) el.setAttribute('stroke-width', el.dataset.w0);
@@ -2137,6 +2220,8 @@ async function loadWorld(o = {}) {
     updateCivUi(data);
     renderCustomOverlays();
     renderEditPreview();
+    syncVillages();
+    keepSymbolSize();
     if (state.tool === 'terrain') updateToolSubbar();
     updateDownloads();
     return true;
@@ -2403,6 +2488,8 @@ async function renderInspectCard(info, site) {
     $('inspect-title').textContent = site.name;
     $('inspect-coords').textContent = `${site.sub} · ${Number(site.lat).toFixed(2)}°, ${Number(site.lon).toFixed(2)}°`;
     rows.unshift(['Описание', site.desc]);
+    // У деревни своя держава — та же, что у её города.
+    if (site.realm && !info.realm_name) rows.push(['Держава', site.realm]);
   }
   $('inspect-kv').innerHTML = rows.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(v)}</div>`).join('');
 
@@ -2416,6 +2503,11 @@ async function renderInspectCard(info, site) {
     $('btn-open-settlement').addEventListener('click', () => openTownPlan(info.settlement.id, st.name));
     $('btn-zoom-settlement').addEventListener('click', () => focusOn(st.lat, st.lon, 12));
     $('inspect-res-summary').textContent = 'Ресурсная корзина поселения';
+  } else if (site && Number(site.id) >= 100000) {
+    acts.style.display = 'flex';
+    acts.innerHTML = '<button id="btn-open-settlement" class="btn-rect primary-soft">Открыть карту поселения</button>';
+    $('btn-open-settlement').addEventListener('click', () => openTownPlan(site.id, site.name));
+    $('inspect-res-summary').textContent = 'Ресурсы и полезные ископаемые';
   } else {
     acts.style.display = 'none';
     acts.innerHTML = '';
@@ -3021,7 +3113,7 @@ function wireEvents() {
         handleMarkerClick(px, py);
       } else if (state.tool === 'inspect') {
         const icon = e.target.closest('.settlement-icon');
-        const site = e.target.closest('.site-icon, .dep');
+        const site = e.target.closest('.village-icon, .site-icon, .dep');
         if (icon) {
           inspectSettlement(icon.dataset.id, icon.dataset.lat, icon.dataset.lon);
         } else if (site) {
@@ -3044,7 +3136,7 @@ function wireEvents() {
     if (state.tool !== 'inspect') return;
     // Поверх значка может лежать метка выбора, поэтому смотрим всю стопку под курсором.
     const icon = document.elementsFromPoint(e.clientX, e.clientY)
-      .map((el) => el.closest('.settlement-icon')).find(Boolean);
+      .map((el) => el.closest('.settlement-icon, .village-icon')).find(Boolean);
     if (icon) {
       openTownPlan(icon.dataset.id, icon.dataset.name || $('inspect-title').textContent);
       return;

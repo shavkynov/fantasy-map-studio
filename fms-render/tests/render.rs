@@ -247,3 +247,43 @@ fn catastrophes_are_drawn_on_the_ground_not_as_icons() {
         assert!(svg.contains(r#"data-kind="crystal""#));
     }
 }
+
+#[test]
+fn villages_follow_strict_placement_rules() {
+    use fms_render::villages::*;
+    let planet = planet::generate(&Options::new("mira")).expect("planet");
+    let prep = fms_render::tiles::TilePrep::new(&planet);
+    let villages = place_villages(&planet, &prep);
+    assert!(villages.len() > 20, "деревень слишком мало: {}", villages.len());
+    assert_eq!(villages.len(), place_villages(&planet, &prep).len());
+
+    let g = &planet.grid;
+    let unit = |lat: f64, lon: f64| {
+        let (a, b) = (lat.to_radians(), lon.to_radians());
+        [a.cos() * b.cos(), a.cos() * b.sin(), a.sin()]
+    };
+    let towns: Vec<[f64; 3]> = planet
+        .civilization
+        .settlements
+        .iter()
+        .map(|s| {
+            let (x, y) = g.xy(s.cell);
+            unit(g.lat_deg(y), g.lon_deg(x))
+        })
+        .collect();
+    let mut names = std::collections::HashSet::new();
+    for (i, v) in villages.iter().enumerate() {
+        let u = unit(v.lat, v.lon);
+        assert_eq!(v.id, VILLAGE_ID_BASE + i as u32);
+        assert!(names.insert(v.name.clone()), "повтор имени {}", v.name);
+        assert!(v.parent_km >= SPACING_KM - 0.01 && v.parent_km <= HINTERLAND_KM + 0.01);
+        for &t in &towns {
+            assert!(g.spherical_dist_km(u, t) >= SPACING_KM - 1.0, "{} у самого города", v.name);
+        }
+        for o in &villages[i + 1..] {
+            assert!(g.spherical_dist_km(u, unit(o.lat, o.lon)) >= SPACING_KM - 1.0, "{} и {} слиплись", v.name, o.name);
+        }
+        let plan = village_plan(&planet, v).expect("план деревни");
+        assert_eq!(plan.population, v.population);
+    }
+}
